@@ -13,6 +13,7 @@ public sealed class VoxelStructure : MonoBehaviour
     private readonly Dictionary<Vector3Int, StructureChunk> chunks = new();
     private readonly HashSet<StructureChunk> dirtyChunks = new();
     private readonly List<StructureAttachment> attachments = new();
+    private List<Vector3Int> frameOrigins;
     private Material material;
     private SpecialPrefabDatabaseSO prefabDatabase;
     public string Id { get; private set; } = Guid.NewGuid().ToString("N");
@@ -65,6 +66,36 @@ public sealed class VoxelStructure : MonoBehaviour
     public bool IsProtectedVoxel(Vector3Int position) => HasMasterFrame && FrameBlueprint.ContainsEdge(position);
 
     internal void ProtectMasterFrame() => HasMasterFrame = true;
+
+    internal bool HasFrameSpace(Vector3Int offset)
+    {
+        int radius = FrameBlueprint.Size - 1;
+        if (HasMasterFrame && ShipFrameMerger.IsNear(offset, Vector3Int.zero, radius)) return false;
+        if (frameOrigins != null)
+            foreach (Vector3Int origin in frameOrigins)
+                if (ShipFrameMerger.IsNear(offset, origin, radius)) return false;
+        return true;
+    }
+
+    internal void AttachFrame(Vector3Int offset)
+    {
+        (frameOrigins ??= new()).Add(offset);
+        ShipFrameMerger.Trim(this, frameOrigins, offset);
+    }
+
+    public void RemoveVoxel(Vector3Int cell)
+    {
+        if (!SetVoxel(cell, VoxelType.Air) || frameOrigins == null || (uint)cell.y >= FrameBlueprint.Size) return;
+        for (int i = 0; i < frameOrigins.Count; i++)
+        {
+            Vector3Int origin = frameOrigins[i];
+            if (!ShipFrameMerger.Contains(origin, cell.x, cell.z)) continue;
+            foreach (Vector3Int edge in FrameBlueprint.EdgeCells)
+                if (GetVoxel(origin + edge) != VoxelType.Air) return;
+            frameOrigins.RemoveAt(i);
+            return;
+        }
+    }
 
     public bool TryGetHitCell(RaycastHit hit, out Vector3Int surface, out Vector3Int normal)
     {
@@ -152,7 +183,8 @@ public sealed class VoxelStructure : MonoBehaviour
     public StructureData Capture(bool connectedOnly = true)
     {
         StructureData data = new() { id = Id, name = name, hasMasterFrame = HasMasterFrame,
-            position = transform.position, rotation = transform.rotation };
+            position = transform.position, rotation = transform.rotation,
+            frameOrigins = connectedOnly || frameOrigins == null ? frameOrigins : new(frameOrigins) };
         foreach (var chunk in chunks.Values)
             foreach (var voxel in chunk.Voxels)
                 data.voxels.Add(new StructureVoxelData(chunk.Origin + voxel.Key, voxel.Value));
@@ -186,6 +218,7 @@ public sealed class VoxelStructure : MonoBehaviour
         transform.SetPositionAndRotation(data.position, data.rotation.normalized);
         foreach (var voxel in data.voxels) SetVoxel(voxel.position, voxel.type);
         HasMasterFrame = data.hasMasterFrame;
+        frameOrigins = data.frameOrigins == null ? null : new(data.frameOrigins);
         RebuildMeshes();
         foreach (StructurePrefabData record in data.prefabs)
         {

@@ -32,6 +32,7 @@ public sealed class StructureTests
     [TearDown]
     public void TearDown()
     {
+        if (system != null) system.HideBlueprintPreview();
         foreach (var value in objects.AsEnumerable().Reverse())
             if (value != null)
             {
@@ -74,6 +75,60 @@ public sealed class StructureTests
         Assert.That(frame.voxels.Count(v => v.type == VoxelType.Dark_Ship_Metal), Is.EqualTo(48));
         Assert.That(frame.voxels.Single(v => v.position == Vector3Int.zero).type, Is.EqualTo(VoxelType.Dark_Ship_Metal));
         Assert.That(VoxelRuntimeData.TexturePosition(Direction.forward, VoxelType.Striped_Ship_Metal), Is.EqualTo(new Vector2Int(4, 0)));
+    }
+
+    [Test]
+    public void ModularLayoutRequiresSixUniqueFaceConnectedFrames()
+    {
+        var layout = new ShipFrameLayout { id = "test-layout", name = "Test layout" };
+        layout.frames = Enumerable.Range(1, 6).Reverse().Select(i => Vector3Int.forward * i).ToArray();
+        StructureData ship = layout.Generate();
+        Assert.That(ship.ConnectedCopy(out _).voxels.Count, Is.EqualTo(ship.voxels.Count));
+
+        layout.frames[0] = new Vector3Int(1, 0, 6); // Diagonal from the end of the chain.
+        Assert.Throws<InvalidDataException>(() => layout.Generate());
+        layout.frames[0] = layout.frames[1];
+        Assert.Throws<InvalidDataException>(() => layout.Generate());
+        layout.frames[0] = Vector3Int.zero;
+        Assert.Throws<InvalidDataException>(() => layout.Generate());
+        layout.frames[0] = layout.frames[1] + Vector3Int.up;
+        Assert.Throws<InvalidDataException>(() => layout.Generate());
+        layout.frames[0] = layout.frames[1] + Vector3Int.down;
+        Assert.Throws<InvalidDataException>(() => layout.Generate());
+        layout.frames = layout.frames.Skip(1).ToArray();
+        Assert.Throws<InvalidDataException>(() => layout.Generate());
+    }
+
+    [Test]
+    public void ModularLayoutClearsBothSidesOfSharedRingsAndKeepsTheOuterRails()
+    {
+        var layout = new ShipFrameLayout { id = "test-layout", name = "Test layout" };
+        layout.frames = Enumerable.Range(1, 6).Select(i => Vector3Int.forward * i).ToArray();
+        var ship = layout.Generate();
+        int size = FrameBlueprint.Size, last = size - 1;
+        var master = FrameBlueprint.Create(true).voxels;
+        Assert.That(ship.voxels.Where(v => v.position.z < size), Is.EquivalentTo(master));
+        for (int z = size; z < size * 7 - 1; z++)
+            Assert.That(ship.voxels.Where(v => v.position.z == z).Select(v => v.position), Is.EquivalentTo(new[]
+            {
+                new Vector3Int(0, 0, z), new Vector3Int(last, 0, z),
+                new Vector3Int(0, last, z), new Vector3Int(last, last, z)
+            }));
+        Assert.That(ship.voxels.Count(v => v.position.z == size * 7 - 1), Is.EqualTo(4 * last));
+    }
+
+    [Test]
+    public void ModularLayoutKeepsRailsOnAProtrusionConnectedAcrossAFlatSide()
+    {
+        var layout = new ShipFrameLayout { id = "test-layout", name = "Test layout" };
+        var frames = new List<Vector3Int> { new(4, 0, 2) };
+        for (int x = 0; x < 4; x++)
+        for (int z = 0; z < 4; z++)
+            if (x != 0 || z != 0) frames.Add(new Vector3Int(x, 0, z));
+        layout.frames = frames.ToArray();
+        var ship = layout.Generate();
+        Assert.That(ship.voxels.Max(v => v.position.x), Is.EqualTo(5 * FrameBlueprint.Size - 1));
+        Assert.That(ship.ConnectedCopy(out _).voxels.Count, Is.EqualTo(ship.voxels.Count));
     }
 
     [Test]
@@ -128,7 +183,7 @@ public sealed class StructureTests
         Assert.That(system.TryGetBlueprintPlacement(hit, MasterFrame, out BlueprintPlacement preview), Is.True);
         Assert.That(preview.canPlace, Is.True);
         GameObject obstruction = NewObject("Player obstruction");
-        obstruction.transform.position = TestPosition + Vector3.up * VoxelMetrics.Size;
+        obstruction.transform.position = preview.position;
         obstruction.AddComponent<BoxCollider>().size = Vector3.one * .2f;
         Assert.That(system.TryGetBlueprintPlacement(hit, MasterFrame, out preview), Is.True);
         Assert.That(preview.canPlace, Is.False);
@@ -139,7 +194,10 @@ public sealed class StructureTests
         Assert.That(system.TryPlaceBlueprint(hit, MasterFrame), Is.True);
         VoxelStructure structure = system.GetComponentInChildren<VoxelStructure>();
         Assert.That(structure.HasMasterFrame, Is.True);
-        Assert.That(structure.transform.position, Is.EqualTo(TestPosition + Vector3.up * VoxelMetrics.Size));
+        Vector3 center = structure.transform.TransformPoint(preview.pivot);
+        Assert.That(center.x, Is.EqualTo(TestPosition.x + VoxelMetrics.Size * .5f));
+        Assert.That(center.z, Is.EqualTo(TestPosition.z + VoxelMetrics.Size * .5f));
+        Assert.That(structure.transform.position.y, Is.EqualTo(TestPosition.y + VoxelMetrics.Size));
         StructureData saved = JsonUtility.FromJson<StructureSaveData>(system.CaptureJson()).structures.Single();
         Assert.That(saved.voxels.Count, Is.EqualTo(56));
         Assert.That(saved.voxels.Any(v => v.position == Vector3Int.down), Is.False, "Touching terrain must not join the ship.");
@@ -148,11 +206,12 @@ public sealed class StructureTests
         saved = JsonUtility.FromJson<StructureSaveData>(system.CaptureJson()).structures.Single();
         Assert.That(saved.voxels.Single(v => v.position == underside + Vector3Int.down).type, Is.EqualTo(VoxelType.Metal));
         Assert.That(saved.voxels.Any(v => v.position == Vector3Int.down), Is.False);
-        hit = Hit(structure, new Vector3Int(0, 5, 0), Vector3Int.up);
+        hit = Hit(structure, new Vector3Int(0, 5, 0), Vector3Int.left);
         Assert.That(system.TryPlaceBlueprint(hit, MasterFrame), Is.False);
+        Assert.That(system.TryGetBlueprintPlacement(hit, Frame, out BlueprintPlacement extension), Is.True);
         Assert.That(system.TryPlaceBlueprint(hit, Frame), Is.True);
         Assert.That(system.GetComponentsInChildren<VoxelStructure>().Length, Is.EqualTo(1));
-        Assert.That(structure.SetVoxel(new Vector3Int(0, 6, 0), VoxelType.Air), Is.True);
+        Assert.That(structure.SetVoxel(extension.offset, VoxelType.Air), Is.True);
         Assert.That(structure.SetVoxel(new Vector3Int(0, 5, 0), VoxelType.Air), Is.False);
     }
 
@@ -315,15 +374,47 @@ public sealed class StructureTests
         VoxelStructure structure = NewStructure();
         structure.SetVoxel(Vector3Int.zero, VoxelType.Dark_Ship_Metal);
         structure.RebuildMeshes();
-        RaycastHit hit = Hit(structure, Vector3Int.zero, Vector3Int.up);
-        structure.SetVoxel(new Vector3Int(5, 6, 5), VoxelType.Metal);
+        RaycastHit hit = Hit(structure, Vector3Int.zero, Vector3Int.right);
+        Assert.That(system.TryGetBlueprintPlacement(hit, Frame, out BlueprintPlacement placement), Is.True);
+        Vector3Int obstruction = placement.offset + Vector3Int.one * 5;
+        structure.SetVoxel(obstruction, VoxelType.Metal);
         Assert.That(system.TryPlaceBlueprint(hit, Frame), Is.False);
         Assert.That(structure.VoxelCount, Is.EqualTo(2));
-        structure.SetVoxel(new Vector3Int(5, 6, 5), VoxelType.Air);
+        structure.SetVoxel(obstruction, VoxelType.Air);
         Assert.That(system.TryPlaceBlueprint(hit, Frame), Is.True);
         Assert.That(structure.VoxelCount, Is.EqualTo(57));
         Assert.That(system.GetComponentsInChildren<VoxelStructure>().Length, Is.EqualTo(1));
-        Assert.That(structure.GetVoxel(Vector3Int.up), Is.EqualTo(VoxelType.Dark_Ship_Metal));
+        Assert.That(structure.GetVoxel(Vector3Int.right), Is.EqualTo(VoxelType.Dark_Ship_Metal));
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    public void PlacingFramesTrimsSharedRailsAndKeepsTheOffsetAcrossSaveAndLoad(int stagger)
+    {
+        VoxelStructure ship = NewShip();
+        Assert.That(system.TryPlaceBlueprint(Hit(ship, new Vector3(5, 5, 2.5f), Vector3Int.right), Frame), Is.True);
+        Assert.That(ship.GetVoxel(new Vector3Int(5, 2, 0)), Is.EqualTo(VoxelType.Dark_Ship_Metal));
+        Assert.That(ship.GetVoxel(new Vector3Int(6, 2, 0)), Is.EqualTo(VoxelType.Air));
+        Assert.That(ship.GetVoxel(new Vector3Int(11, 2, 0)), Is.EqualTo(VoxelType.Dark_Ship_Metal));
+
+        system.RestoreJson(system.CaptureJson());
+        ship = system.GetComponentInChildren<VoxelStructure>();
+        Vector3Int painted = new(11, 5, 2);
+        ship.SetVoxel(painted, VoxelType.Window);
+        ship.RebuildMeshes();
+        RaycastHit hit = Hit(ship, new Vector3(11, 5, 2.5f + stagger), Vector3Int.right);
+        Assert.That(system.TryGetBlueprintPlacement(hit, Frame, out BlueprintPlacement placement), Is.True);
+        Assert.That(placement.offset, Is.EqualTo(new Vector3Int(12, 0, stagger)));
+        Assert.That(system.TryPlaceBlueprint(hit, Frame), Is.True);
+        Assert.That(ship.GetVoxel(painted), Is.EqualTo(VoxelType.Window));
+        Assert.That(ship.GetVoxel(new Vector3Int(11, 0, 3)), Is.EqualTo(VoxelType.Air));
+        Assert.That(ship.GetVoxel(new Vector3Int(12, 0, 3)), Is.EqualTo(VoxelType.Air));
+        Assert.That(ship.GetVoxel(new Vector3Int(12, 2, stagger)),
+            Is.EqualTo(stagger == 0 ? VoxelType.Air : VoxelType.Dark_Ship_Metal));
+        Assert.That(ship.GetVoxel(new Vector3Int(17, 2, stagger)), Is.EqualTo(VoxelType.Dark_Ship_Metal));
+        StructureData saved = ship.Capture();
+        Assert.That(saved.voxels.Count, Is.EqualTo(ship.VoxelCount));
+        Assert.That(saved.frameOrigins, Is.EqualTo(new[] { new Vector3Int(6, 0, 0), new Vector3Int(12, 0, stagger) }));
     }
 
     [TestCase(0)]
@@ -338,20 +429,30 @@ public sealed class StructureTests
             Vector3Int.up, Vector3Int.back, Vector3Int.forward };
         VoxelStructure structure = NewStructure();
         structure.transform.rotation = Quaternion.Euler(10, 35, 20);
-        structure.SetVoxel(Vector3Int.zero, VoxelType.Dark_Ship_Metal);
+        Vector3Int target = Vector3Int.up * (FrameBlueprint.Size - 1), normal = normals[face];
+        structure.SetVoxel(target, VoxelType.Dark_Ship_Metal);
         structure.RebuildMeshes();
-        RaycastHit hit = Hit(structure, Vector3Int.zero, normals[face]);
+        RaycastHit hit = Hit(structure, target, normal);
         string before = system.CaptureJson();
         Assert.That(system.TryGetBlueprintPlacement(hit, Frame, out BlueprintPlacement placement), Is.True);
-        Assert.That(placement.canPlace, Is.True);
+        Assert.That(placement.canPlace, Is.EqualTo(normal.y == 0));
         Assert.That(placement.structure, Is.SameAs(structure));
         system.ShowBlueprintPreview(hit, Frame);
         GameObject preview = GameObject.Find("Frame placement preview");
         Assert.That(preview, Is.Not.Null);
         Assert.That(preview.GetComponentsInChildren<Collider>(), Is.Empty);
-        Assert.That(preview.transform.position, Is.EqualTo(placement.position));
+        Assert.That(preview.transform.position, Is.EqualTo(placement.position + placement.rotation * placement.pivot));
+        Assert.That(preview.GetComponent<MeshFilter>().sharedMesh.bounds.center, Is.EqualTo(Vector3.zero));
         Assert.That(Quaternion.Angle(preview.transform.rotation, structure.transform.rotation), Is.LessThan(.01f));
         Assert.That(system.CaptureJson(), Is.EqualTo(before));
+        if (normal.y != 0)
+        {
+            Assert.That(preview.GetComponent<MeshRenderer>().sharedMaterial.color.r, Is.EqualTo(1));
+            Assert.That(system.TryPlaceBlueprint(hit, Frame), Is.False);
+            Assert.That(structure.VoxelCount, Is.EqualTo(1));
+            return;
+        }
+        Assert.That(placement.offset.y, Is.Zero);
         Assert.That(preview.GetComponent<MeshRenderer>().sharedMaterial.color.g, Is.EqualTo(1));
         Mesh mesh = preview.GetComponent<MeshFilter>().sharedMesh;
         system.ShowBlueprintPreview(hit, Frame);
@@ -637,7 +738,7 @@ public sealed class StructureTests
             Assert.That(system.ReadSavedShips(path).Single().id, Is.EqualTo(latest.id));
             VoxelStructure support = NewShip();
             system.SelectSavedShip(system.ReadSavedShips(path).Single());
-            Assert.That(system.TryPlaceSavedShip(Hit(support, new Vector3Int(5, 5, 5), Vector3Int.up)), Is.True);
+            Assert.That(system.TryPlaceSavedShip(Hit(support, new Vector3Int(5, 5, 5), Vector3Int.right)), Is.True);
             VoxelStructure copy = system.GetComponentsInChildren<VoxelStructure>().Single(s => s != support);
             Assert.That(copy.GetVoxel(new Vector3Int(0, 6, 0)), Is.EqualTo(VoxelType.Window));
             Assert.That(copy.GetVoxel(Vector3Int.left), Is.EqualTo(VoxelType.Air));
@@ -655,13 +756,22 @@ public sealed class StructureTests
     public void LocalRenameAndDeleteMigrateLegacySavesWithoutChangingWorldOrBuiltInShips()
     {
         string path = Path.Combine(Path.GetTempPath(), "ship-library-" + Guid.NewGuid().ToString("N") + ".json");
-        SetReference(system, "builtInShipLibrary", AssetDatabase.LoadAssetAtPath<TextAsset>("Assets/_Prefabs/ShipLibrary.json"));
         var builtIn = system.ReadBuiltInShips();
         Assert.That(builtIn.Select(ship => ship.name), Is.EquivalentTo(new[] { "Mule Cargo Shuttle", "Pathfinder Scout" }));
+        var master = FrameBlueprint.Create(true).voxels;
+        var regular = FrameBlueprint.Create(false).voxels;
         foreach (var ship in builtIn)
         {
             Assert.That(ship.ConnectedCopy(out _).voxels.Count, Is.EqualTo(ship.voxels.Count));
-            Assert.That(ship.voxels.Any(v => v.position.y < 0), Is.True);
+            Assert.That(ship.voxels.All(v => (uint)v.position.y < FrameBlueprint.Size), Is.True);
+            var modules = ship.voxels.GroupBy(v => Vector3Int.FloorToInt((Vector3)v.position / FrameBlueprint.Size));
+            foreach (var module in modules)
+            {
+                Vector3Int origin = module.Key * FrameBlueprint.Size;
+                var cells = module.Select(v => new StructureVoxelData(v.position - origin, v.type));
+                if (module.Key == Vector3Int.zero) Assert.That(cells, Is.EquivalentTo(master));
+                else Assert.That(cells, Is.SubsetOf(regular));
+            }
         }
         try
         {
@@ -693,10 +803,16 @@ public sealed class StructureTests
         StructureData template = source.Capture();
         string original = JsonUtility.ToJson(template);
         system.SelectSavedShip(template);
-        RaycastHit hit = Hit(source, new Vector3Int(5, 5, 5), Vector3Int.up);
+        Vector3Int corner = new(5, 5, 5);
+        Assert.That(system.TryPlaceSavedShip(Hit(source, corner, Vector3Int.up)), Is.False);
+        Assert.That(system.TryPlaceSavedShip(Hit(source, new Vector3Int(5, 0, 5), Vector3Int.down)), Is.False);
+        RaycastHit hit = Hit(source, corner, Vector3Int.right);
+        Assert.That(system.TryGetSavedShipPlacement(hit, out BlueprintPlacement aligned), Is.True);
+        Assert.That(aligned.offset.y, Is.Zero);
         system.ShowSavedShipPreview(hit);
         GameObject ghost = GameObject.Find("Frame placement preview");
         Assert.That(ghost.GetComponentsInChildren<Collider>(), Is.Empty);
+        Assert.That(ghost.transform.position, Is.EqualTo(aligned.position + aligned.rotation * aligned.pivot));
         Mesh mesh = ghost.GetComponent<MeshFilter>().sharedMesh;
         system.ShowSavedShipPreview(hit);
         Assert.That(ghost.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(mesh));
@@ -762,11 +878,11 @@ public sealed class StructureTests
         return value;
     }
 
-    private static RaycastHit Hit(VoxelStructure structure, Vector3Int cell, Vector3Int normal)
+    private static RaycastHit Hit(VoxelStructure structure, Vector3 cell, Vector3Int normal)
     {
         Physics.SyncTransforms();
         Vector3 direction = structure.transform.TransformDirection(normal);
-        Vector3 center = structure.transform.TransformPoint((Vector3)cell * VoxelMetrics.Size);
+        Vector3 center = structure.transform.TransformPoint(cell * VoxelMetrics.Size);
         Assert.That(Physics.Raycast(center + direction * 1f, -direction, out RaycastHit hit, 2f), Is.True);
         return hit;
     }

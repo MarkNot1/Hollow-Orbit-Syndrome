@@ -14,6 +14,8 @@ public sealed partial class StructureSystem : MonoBehaviour
     private static readonly Collider[] Overlaps = new Collider[64];
     private TextAsset cachedBlueprint;
     private StructureData blueprintData;
+    private (Vector3Int min, Vector3Int max) blueprintBounds;
+    private bool regularFrame;
     private FramePlacementPreview preview;
     private string status;
     private float statusUntil;
@@ -23,10 +25,24 @@ public sealed partial class StructureSystem : MonoBehaviour
 
     public void SetStreamingWorld(World value)
     {
-        if (world != null) world.OnChunkVisibilityChanged -= RefreshStreaming;
+        UnsubscribeWorld();
         world = value;
-        if (world != null) world.OnChunkVisibilityChanged += RefreshStreaming;
+        if (world != null)
+        {
+            world.OnChunkVisibilityChanged += RefreshStreaming;
+            world.OnChunkRendered += OnShipTerrainRendered;
+            world.OnWorldCreated?.AddListener(ResetShipSites);
+        }
         RefreshStreaming();
+        ResetShipSites();
+    }
+
+    private void UnsubscribeWorld()
+    {
+        if (world == null) return;
+        world.OnChunkVisibilityChanged -= RefreshStreaming;
+        world.OnChunkRendered -= OnShipTerrainRendered;
+        world.OnWorldCreated?.RemoveListener(ResetShipSites);
     }
 
     public void RefreshStreaming()
@@ -49,22 +65,34 @@ public sealed partial class StructureSystem : MonoBehaviour
         {
             var record = unloaded[i];
             if (!world.IsAreaRendered(record.bounds)) continue;
-            GameObject root = new(record.data.name);
-            root.SetActive(false);
-            root.transform.SetParent(transform, false);
-            VoxelStructure ship = root.AddComponent<VoxelStructure>();
             try
             {
-                ship.Configure(voxelMaterial, prefabDatabase);
-                ship.Restore(record.data);
-                root.SetActive(true);
+                SpawnStructure(record.data, transform);
                 unloaded.RemoveAt(i);
             }
             catch (Exception error)
             {
-                ship.Unload();
                 ShowStatus("Ship reload failed: " + error.Message);
             }
+        }
+    }
+
+    private void SpawnStructure(StructureData data, Transform parent)
+    {
+        GameObject root = new(data.name);
+        root.SetActive(false);
+        root.transform.SetParent(parent, false);
+        VoxelStructure ship = root.AddComponent<VoxelStructure>();
+        try
+        {
+            ship.Configure(voxelMaterial, prefabDatabase);
+            ship.Restore(data);
+            root.SetActive(true);
+        }
+        catch
+        {
+            ship.Unload();
+            throw;
         }
     }
 
@@ -92,6 +120,7 @@ public sealed partial class StructureSystem : MonoBehaviour
         }
         foreach (var voxel in data.voxels) structure.SetVoxel(voxel.position + offset, voxel.type);
         if (data.hasMasterFrame) structure.ProtectMasterFrame();
+        if (regularFrame) structure.AttachFrame(offset);
         structure.RebuildMeshes();
         return true;
     }
@@ -110,6 +139,8 @@ public sealed partial class StructureSystem : MonoBehaviour
                 Validate(data, prefabDatabase);
                 if (data.voxels.Count == 0 || data.prefabs.Count != 0)
                     throw new InvalidDataException("This voxel blueprint must contain voxels only.");
+                blueprintBounds = data.VoxelBounds();
+                regularFrame = FrameBlueprint.IsRegular(data);
                 blueprintData = data;
             }
             catch (Exception error) { ShowStatus(error.Message); }
@@ -138,17 +169,17 @@ public sealed partial class StructureSystem : MonoBehaviour
         {
             if (!structure.TryGetHitCell(hit, out surface, out normal)) return false;
             destination = surface + normal;
+            destinationValid = normal.y == 0 && (uint)surface.y < FrameBlueprint.Size;
         }
 
-        Vector3Int min = copy ? shipMin : data.voxels[0].position, max = copy ? shipMax : min;
-        if (!copy) foreach (var voxel in data.voxels)
-        {
-            min = Vector3Int.Min(min, voxel.position);
-            max = Vector3Int.Max(max, voxel.position);
-        }
+        var (min, max) = copy ? shipBounds : blueprintBounds;
+        Vector3 center = (Vector3)(min + max) * .5f;
+        Vector3 aim = (structure == null ? hit.point : structure.transform.InverseTransformPoint(hit.point)) / VoxelMetrics.Size;
         Vector3Int offset = destination;
         for (int axis = 0; axis < 3; axis++)
-            offset[axis] -= normal[axis] < 0 ? max[axis] : min[axis];
+            offset[axis] = normal[axis] == 0 ? Mathf.FloorToInt(aim[axis] - center[axis] + .5f)
+                : destination[axis] - (normal[axis] < 0 ? max[axis] : min[axis]);
+        if (structure != null && destinationValid) offset.y = 0;
         Vector3 position = (Vector3)offset * VoxelMetrics.Size;
         Quaternion rotation = Quaternion.identity;
         if (structure != null)
@@ -156,18 +187,25 @@ public sealed partial class StructureSystem : MonoBehaviour
             position = structure.transform.TransformPoint(position);
             rotation = structure.transform.rotation;
         }
-        bool valid = destinationValid && (copy || (structure == null) == data.hasMasterFrame);
-        bool clear = copy && valid && IsSpaceFree(position + rotation * ((Vector3)(min + max) * (VoxelMetrics.Size * .5f)),
-            rotation, (Vector3)(max - min + Vector3Int.one) * (VoxelMetrics.Size * .5f) - Vector3.one * .005f);
+        VoxelStructure target = copy ? null : structure;
+        bool merge = target != null && regularFrame;
+        bool valid = destinationValid && (copy || (structure == null) == data.hasMasterFrame)
+            && (!merge || target.HasFrameSpace(offset));
+        Vector3 pivot = center * VoxelMetrics.Size;
+        bool clear = valid && IsSpaceFree(position + rotation * pivot,
+            rotation, (Vector3)(max - min + Vector3Int.one) * (VoxelMetrics.Size * .5f) - Vector3.one * .005f, target);
+        bool connected = !merge;
         foreach (var voxel in data.voxels)
         {
-            if (!valid || clear) break;
-            valid = structure != null && !copy ? structure.CanOccupy(voxel.position + offset) :
+            if (!valid || (clear && target == null)) break;
+            Vector3Int cell = voxel.position + offset;
+            valid = target != null ? (clear ? target.GetVoxel(cell) == VoxelType.Air : target.CanOccupy(cell)) :
                 IsSpaceFree(position + rotation * ((Vector3)voxel.position * VoxelMetrics.Size), rotation,
                     Vector3.one * (VoxelMetrics.Size * 0.5f - 0.005f));
+            if (!connected) connected = target.GetVoxel(cell - normal) != VoxelType.Air;
         }
         placement = new BlueprintPlacement { structure = structure, offset = offset,
-            position = position, rotation = rotation, canPlace = valid };
+            position = position, pivot = pivot, rotation = rotation, canPlace = valid && connected };
         return true;
     }
 
@@ -176,14 +214,14 @@ public sealed partial class StructureSystem : MonoBehaviour
         if (framePreviewMaterial == null || !TryGetBlueprintPlacement(hit, blueprint, out BlueprintPlacement placement))
         { HideBlueprintPreview(); return; }
         preview ??= new FramePlacementPreview(framePreviewMaterial);
-        preview.Show(blueprintData, placement.position, placement.rotation, placement.canPlace);
+        preview.Show(blueprintData, placement);
     }
 
     public void HideBlueprintPreview() => preview?.Hide();
     private void OnDisable()
     {
         HideBlueprintPreview();
-        if (world != null) world.OnChunkVisibilityChanged -= RefreshStreaming;
+        UnsubscribeWorld();
     }
     private void OnDestroy() => preview?.Dispose();
 
@@ -225,11 +263,7 @@ public sealed partial class StructureSystem : MonoBehaviour
                     distant.Add((data, bounds));
                     continue;
                 }
-                GameObject root = new(data.name);
-                root.transform.SetParent(staging.transform, false);
-                VoxelStructure structure = root.AddComponent<VoxelStructure>();
-                structure.Configure(voxelMaterial, prefabDatabase);
-                structure.Restore(data);
+                SpawnStructure(data, staging.transform);
             }
             // Commit after nearby structures load successfully; distant ships remain data only.
             unloaded.Clear();
@@ -244,6 +278,7 @@ public sealed partial class StructureSystem : MonoBehaviour
             foreach (VoxelStructure ship in staging.GetComponentsInChildren<VoxelStructure>(true)) ship.Unload();
             VoxelStructure.Release(staging);
         }
+        ResetShipSites();
     }
 
     public void SaveToFile(string path)
@@ -332,7 +367,23 @@ public sealed partial class StructureSystem : MonoBehaviour
                     throw new InvalidDataException("Master Frame materials do not match the blueprint.");
                 frameVoxels++;
             }
-            if (frameVoxels != 56) throw new InvalidDataException("The Master Frame border is incomplete.");
+            if (frameVoxels != FrameBlueprint.EdgeVoxelCount) throw new InvalidDataException("The Master Frame border is incomplete.");
+        }
+        if (data.frameOrigins != null)
+        {
+            int size = FrameBlueprint.Size;
+            HashSet<Vector3Int> origins = new();
+            if (data.hasMasterFrame) origins.Add(Vector3Int.zero);
+            foreach (Vector3Int origin in data.frameOrigins)
+            {
+                if (origin.y != 0 || Math.Abs((long)origin.x) > 1000000 || Math.Abs((long)origin.z) > 1000000)
+                    throw new InvalidDataException("Invalid frame origin.");
+                for (int x = 1 - size; x < size; x++)
+                for (int z = 1 - size; z < size; z++)
+                    if (origins.Contains(origin + new Vector3Int(x, 0, z)))
+                        throw new InvalidDataException("Ship frames cannot overlap.");
+                origins.Add(origin);
+            }
         }
         HashSet<string> ids = new(StringComparer.Ordinal);
         HashSet<(Vector3Int, Vector3Int)> faces = new();

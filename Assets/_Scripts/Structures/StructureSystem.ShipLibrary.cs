@@ -6,14 +6,25 @@ using UnityEngine;
 public sealed partial class StructureSystem
 {
     public const int MaxShipNameLength = 48;
-    [SerializeField] private TextAsset builtInShipLibrary;
     private List<StructureData> builtInShips;
     public StructureData SelectedShip { get; private set; }
     private Bounds[] attachmentBounds = Array.Empty<Bounds>();
-    private Vector3Int shipMin, shipMax;
+    private (Vector3Int min, Vector3Int max) shipBounds;
 
-    public IReadOnlyList<StructureData> ReadBuiltInShips() => builtInShips ??=
-        builtInShipLibrary == null ? new List<StructureData>() : ParseShipLibrary(builtInShipLibrary.text);
+    public IReadOnlyList<StructureData> ReadBuiltInShips()
+    {
+        if (builtInShips != null) return builtInShips;
+        TextAsset catalog = Resources.Load<TextAsset>("ShipLibrary");
+        if (catalog == null) throw new FileNotFoundException("The bundled ship catalog is missing.");
+        ShipFrameCatalog frames = JsonUtility.FromJson<ShipFrameCatalog>(catalog.text);
+        if (frames == null || frames.version != 1 || frames.layouts == null)
+            throw new InvalidDataException("Unsupported ship frame catalog format.");
+        var ships = new List<StructureData>(frames.layouts.Length);
+        foreach (ShipFrameLayout layout in frames.layouts)
+            ships.Add(layout?.Generate() ?? throw new InvalidDataException("A ship frame layout is missing."));
+        ValidateAndSortShips(ships);
+        return builtInShips = ships;
+    }
 
     public List<StructureData> ReadSavedShips(string path = null)
     {
@@ -28,20 +39,25 @@ public sealed partial class StructureSystem
         StructureSaveData saved = JsonUtility.FromJson<StructureSaveData>(json);
         if (saved == null || saved.version != 1 || saved.structures == null)
             throw new InvalidDataException("Unsupported ship library format.");
+        ValidateAndSortShips(saved.structures);
+        return saved.structures;
+    }
+
+    private void ValidateAndSortShips(List<StructureData> ships)
+    {
         HashSet<string> ids = new(StringComparer.Ordinal);
-        foreach (StructureData ship in saved.structures)
+        foreach (StructureData ship in ships)
         {
             Validate(ship, prefabDatabase);
             if (string.IsNullOrWhiteSpace(ship.id) || !ids.Add(ship.id))
                 throw new InvalidDataException("Ship IDs must be present and unique.");
         }
-        saved.structures.RemoveAll(ship => !ship.hasMasterFrame);
-        saved.structures.Sort((a, b) =>
+        ships.RemoveAll(ship => !ship.hasMasterFrame);
+        ships.Sort((a, b) =>
         {
             int name = string.Compare(a.name, b.name, StringComparison.OrdinalIgnoreCase);
             return name != 0 ? name : string.CompareOrdinal(a.id, b.id);
         });
-        return saved.structures;
     }
 
     public void SaveShip(VoxelStructure ship, string name, string path = null)
@@ -112,15 +128,7 @@ public sealed partial class StructureSystem
         if (ship != null && !ship.hasMasterFrame) throw new InvalidDataException("Only master-frame ships can be copied.");
         SelectedShip = ship;
         HideBlueprintPreview();
-        if (ship != null)
-        {
-            shipMin = shipMax = ship.voxels[0].position;
-            foreach (var voxel in ship.voxels)
-            {
-                shipMin = Vector3Int.Min(shipMin, voxel.position);
-                shipMax = Vector3Int.Max(shipMax, voxel.position);
-            }
-        }
+        if (ship != null) shipBounds = ship.VoxelBounds();
         attachmentBounds = ship == null ? Array.Empty<Bounds>() : new Bounds[ship.prefabs.Count];
         for (int i = 0; i < attachmentBounds.Length; i++)
         {
@@ -149,7 +157,7 @@ public sealed partial class StructureSystem
         if (framePreviewMaterial == null || !TryGetSavedShipPlacement(hit, out BlueprintPlacement placement))
         { HideBlueprintPreview(); return; }
         preview ??= new FramePlacementPreview(framePreviewMaterial);
-        preview.Show(SelectedShip, placement.position, placement.rotation, placement.canPlace, prefabDatabase);
+        preview.Show(SelectedShip, placement, prefabDatabase);
     }
 
     public bool TryPlaceSavedShip(RaycastHit hit)
@@ -161,20 +169,13 @@ public sealed partial class StructureSystem
         foreach (var prefab in copy.prefabs) prefab.id = Guid.NewGuid().ToString("N");
         copy.position = placement.position;
         copy.rotation = placement.rotation;
-        GameObject root = new(copy.name);
-        root.SetActive(false);
-        root.transform.SetParent(transform, false);
-        VoxelStructure ship = root.AddComponent<VoxelStructure>();
         try
         {
-            ship.Configure(voxelMaterial, prefabDatabase);
-            ship.Restore(copy);
-            root.SetActive(true);
+            SpawnStructure(copy, transform);
             return true;
         }
         catch (Exception error)
         {
-            ship.Unload();
             ShowStatus("Ship placement failed: " + error.Message);
             return false;
         }

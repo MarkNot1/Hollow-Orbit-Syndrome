@@ -21,7 +21,7 @@ internal sealed class FramePlacementPreview : System.IDisposable
         renderer.receiveShadows = false;
     }
 
-    public void Show(StructureData data, Vector3 position, Quaternion rotation, bool valid, SpecialPrefabDatabaseSO prefabs = null)
+    public void Show(StructureData data, BlueprintPlacement placement, SpecialPrefabDatabaseSO prefabs = null)
     {
         if (blueprint != data)
         {
@@ -33,6 +33,7 @@ internal sealed class FramePlacementPreview : System.IDisposable
                 for (int i = 0; i < VoxelStructure.FaceNormals.Length; i++)
                     if (!cells.Contains(voxel.position + VoxelStructure.FaceNormals[i]))
                         VoxelHelper.AddCubeFace(VoxelStructure.FaceDirections[i], voxel.position, voxel.type, geometry);
+            for (int i = 0; i < geometry.vertices.Count; i++) geometry.vertices[i] -= placement.pivot;
             mesh.Clear();
             mesh.SetVertices(geometry.vertices);
             mesh.SetTriangles(geometry.triangles, 0);
@@ -43,20 +44,20 @@ internal sealed class FramePlacementPreview : System.IDisposable
                 foreach (var record in data.prefabs)
                 {
                     prefabs.TryGetPrefab(record.prefabId, out SpecialPrefabData prefab);
-                    Matrix4x4 placement = Matrix4x4.TRS(record.position, record.rotation, record.scale);
+                    Matrix4x4 local = Matrix4x4.TRS(record.position - placement.pivot, record.rotation, record.scale);
                     foreach (MeshFilter filter in prefab.Prefab.GetComponentsInChildren<MeshFilter>())
                         if (filter.sharedMesh != null)
                             for (int submesh = 0; submesh < filter.sharedMesh.subMeshCount; submesh++)
                                 pieces.Add(new CombineInstance { mesh = filter.sharedMesh, subMeshIndex = submesh,
-                                    transform = placement * prefab.Prefab.transform.worldToLocalMatrix * filter.transform.localToWorldMatrix });
+                                    transform = local * prefab.Prefab.transform.worldToLocalMatrix * filter.transform.localToWorldMatrix });
                 }
                 mesh.CombineMeshes(pieces.ToArray());
                 VoxelStructure.Release(hull);
             }
             mesh.RecalculateBounds();
         }
-        material.color = valid ? new Color(0.2f, 1f, 0.55f, 0.4f) : new Color(1f, 0.15f, 0.1f, 0.4f);
-        root.transform.SetPositionAndRotation(position, rotation);
+        material.color = placement.canPlace ? new Color(0.2f, 1f, 0.55f, 0.4f) : new Color(1f, 0.15f, 0.1f, 0.4f);
+        root.transform.SetPositionAndRotation(placement.position + placement.rotation * placement.pivot, placement.rotation);
         root.SetActive(true);
     }
 

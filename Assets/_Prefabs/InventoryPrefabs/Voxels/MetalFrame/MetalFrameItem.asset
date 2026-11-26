@@ -17,8 +17,8 @@ MonoBehaviour:
   maxStackSize: 0
   itemPrefab: {fileID: 0}
   handItemPrefab: {fileID: 1210573883751993469, guid: 5994cc3995b5c834bb748cf7b7c6ec1c, type: 3}
-  description: An editable 6 x 6 x 6 dark ship metal frame with open faces. Place
-    on an existing structure to extend it. Use a Master Frame to start a structure.
+  description: An editable 6 x 6 x 6 dark ship metal frame with open faces. Attach
+    to a side on the Master Frame's level.
   placementKind: 3
   voxelType: 2
   specialPrefabId: 

@@ -3495,7 +3495,6 @@ MonoBehaviour:
   prefabDatabase: {fileID: 11400000, guid: e6f15b4c54194295830ca31a88f51687, type: 2}
   framePreviewMaterial: {fileID: 2100000, guid: ba748057139c53f49a045637cb9fdb53, type: 2}
   world: {fileID: 0}
-  builtInShipLibrary: {fileID: 4900000, guid: 39d72074ebfa451996f76829f3f4b86a, type: 3}
 --- !u!4 &1539610452
 Transform:
   m_ObjectHideFlags: 0

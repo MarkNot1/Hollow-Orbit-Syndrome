@@ -97,7 +97,7 @@ public class Character : MonoBehaviour
         }
         VoxelStructure structure = hit.collider.GetComponent<StructureChunk>()?.Structure;
         if (structure != null && structure.TryGetHitCell(hit, out var surface, out _))
-            structure.SetVoxel(surface, VoxelType.Air);
+            structure.RemoveVoxel(surface);
         else if (world != null && hit.collider.GetComponent<ChunkRenderer>() != null)
             world.SetVoxel(hit, VoxelType.Air);
     }

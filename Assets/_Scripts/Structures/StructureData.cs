@@ -13,6 +13,18 @@ public sealed class StructureData
     public Quaternion rotation = Quaternion.identity;
     public List<StructureVoxelData> voxels = new();
     public List<StructurePrefabData> prefabs = new();
+    public List<Vector3Int> frameOrigins;
+
+    internal (Vector3Int min, Vector3Int max) VoxelBounds()
+    {
+        Vector3Int min = voxels[0].position, max = min;
+        foreach (var voxel in voxels)
+        {
+            min = Vector3Int.Min(min, voxel.position);
+            max = Vector3Int.Max(max, voxel.position);
+        }
+        return (min, max);
+    }
 
     public StructureData ConnectedCopy(out HashSet<Vector3Int> connected)
     {
@@ -34,6 +46,22 @@ public sealed class StructureData
             }
         foreach (var prefab in prefabs)
             if (connected.Contains(prefab.surfaceVoxel)) copy.prefabs.Add(prefab);
+        if (frameOrigins != null)
+        {
+            copy.frameOrigins = new(frameOrigins.Count);
+            foreach (Vector3Int origin in frameOrigins)
+            {
+                bool empty = true, attached = false;
+                foreach (Vector3Int edge in FrameBlueprint.EdgeCells)
+                {
+                    Vector3Int cell = edge + origin;
+                    if (!cells.ContainsKey(cell)) continue;
+                    empty = false;
+                    if (connected.Contains(cell)) { attached = true; break; }
+                }
+                if (empty || attached) copy.frameOrigins.Add(origin);
+            }
+        }
         copy.voxels.Sort((a, b) => VoxelStructure.ComparePosition(a.position, b.position));
         return copy;
     }

@@ -91,7 +91,7 @@ public static class VoxelPaletteEditor
         item.structureBlueprint = AssetDatabase.LoadAssetAtPath<TextAsset>(blueprintPath);
         item.description = master
             ? "Starts a structure with a protected 6 x 6 x 6 metal border. Aim at the ship and press F5 to name and save it to the Ship Library."
-            : "An editable 6 x 6 x 6 dark ship metal frame with open faces. Place on an existing structure to extend it. Use a Master Frame to start a structure.";
+            : "An editable 6 x 6 x 6 dark ship metal frame with open faces. Attach to a side on the Master Frame's level.";
         EditorUtility.SetDirty(item);
     }
 

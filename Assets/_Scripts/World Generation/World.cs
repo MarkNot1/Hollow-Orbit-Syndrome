@@ -52,6 +52,7 @@ public partial class World : MonoBehaviour
     public WorldData worldData { get; private set; }
     public SpecialVoxelManager SpecialVoxels { get; private set; }
     private bool IsWorldCreated;
+    internal bool IsTerrainReady => IsWorldCreated;
 
     private void Awake()
     {
