@@ -44,20 +44,29 @@ internal static class WorldShipLayout
 
     private static int Grow(Span<Vector3Int> frames, ref uint random, bool simpler)
     {
-        int keelLength = 5 + Next(ref random, 3);
-        int stern = -1 - Next(ref random, keelLength - 3);
+        int corridorLength = simpler ? 2 : 2 + Next(ref random, 2);
+        int keelLength = corridorLength + 4 + Next(ref random, 4 - corridorLength);
+        bool aft = Next(ref random, 2) == 0;
+        int stern = -1 - Next(ref random, keelLength - corridorLength - 3) - (aft ? corridorLength : 0);
         int tip = stern + keelLength - 1;
         Bow bow = simpler ? Bow.Narrow : (Bow)Mathf.Min(Next(ref random, 6), (int)Bow.Narrow);
+        // Keep the Master Frame on the keel and leave a centered neck at both corridor ends.
+        int corridorStart = aft ? stern + 1 + Next(ref random, -stern - corridorLength)
+            : 1 + Next(ref random, tip - corridorLength - 1);
+        int corridorEnd = corridorStart + corridorLength;
         int count = 0;
         frames[count++] = Vector3Int.zero;
         for (int z = stern; z <= tip; z++)
-            if (z != 0 && (z != tip || bow != Bow.Split))
+        {
+            if ((z >= corridorStart && z < corridorEnd) || (z == tip && bow == Bow.Split))
+                AddPair(frames, ref count, new Vector3Int(Size / 2, 0, z * Size));
+            else if (z != 0)
                 frames[count++] = Vector3Int.forward * (z * Size);
+        }
 
-        if (bow == Bow.Split) AddPair(frames, ref count, new Vector3Int(Size / 2, 0, tip * Size));
         if (bow == Bow.Crossbar) AddPair(frames, ref count, new Vector3Int(Size, 0, tip * Size));
         if (bow == Bow.Swept) AddPair(frames, ref count, new Vector3Int(Size, 0, tip * Size + 1 + Next(ref random, 2)));
-        else if (bow != Bow.Split || Next(ref random, 2) == 0)
+        else if (count + 2 <= MaxFrames && (count < MinFrames || (!simpler && Next(ref random, 2) == 0)))
             AddPair(frames, ref count, new Vector3Int(Size, 0, stern * Size - 1 - Next(ref random, 2)));
 
         int minimumPairs = Mathf.Max(0, (MinFrames - count + 1) / 2);
@@ -70,13 +79,19 @@ internal static class WorldShipLayout
             int weight = 0;
             Vector3Int pick = default;
             for (int row = stern + 1; row <= lastRow; row++)
-            for (int variant = 0; variant < (simpler ? 1 : BayPositions.Length); variant++)
             {
-                Vector3Int candidate = new(BayPositions[variant], 0, row * Size);
-                if (!Fits(candidate, frames[..count])) continue;
-                int chance = variant == 0 ? 3 : 1;
-                weight += chance;
-                if (Next(ref random, weight) < chance) pick = candidate;
+                bool corridor = row >= corridorStart && row < corridorEnd;
+                if (row == corridorStart - 1 || row == corridorEnd || (corridor && simpler)) continue;
+                int variants = simpler || corridor ? 1 : BayPositions.Length;
+                for (int variant = 0; variant < variants; variant++)
+                {
+                    int x = corridor ? Size + Size / 2 : BayPositions[variant];
+                    Vector3Int candidate = new(x, 0, row * Size);
+                    if (!Fits(candidate, frames[..count])) continue;
+                    int chance = x == Size ? 3 : 1;
+                    weight += chance;
+                    if (Next(ref random, weight) < chance) pick = candidate;
+                }
             }
             if (weight == 0) break;
             AddPair(frames, ref count, pick);

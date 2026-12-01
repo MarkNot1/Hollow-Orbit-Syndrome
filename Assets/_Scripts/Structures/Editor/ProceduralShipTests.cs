@@ -21,6 +21,7 @@ public sealed class ProceduralShipTests
         var generate = Layout.GetMethod("Generate", StaticMethod);
         var openings = new HashSet<int>();
         var layouts = new HashSet<string>();
+        var corridorLengths = new HashSet<int>();
         int crossbars = 0, splitHeads = 0, sweptHeads = 0, outriggers = 0;
         int size = FrameBlueprint.Size, last = size - 1;
         for (int i = -64; i < 64; i++)
@@ -33,6 +34,11 @@ public sealed class ProceduralShipTests
             Assert.That(ship.voxels.All(v => v.position.y is >= 0 and <= 5), Is.True);
             var cells = ship.voxels.ToDictionary(v => v.position, v => v.type);
             Vector3Int[] frames = ship.frameOrigins.Prepend(Vector3Int.zero).ToArray();
+            var (corridorStart, corridorLength) = FindCorridor(frames);
+            corridorLengths.Add(corridorLength);
+            Assert.That(frames.Where(p => p.z == corridorStart - size).Select(p => p.x), Is.EqualTo(new[] { 0 }));
+            Assert.That(frames.Where(p => p.z == corridorStart + corridorLength * size).Select(p => p.x),
+                Is.EqualTo(new[] { 0 }));
             int stern = frames.Min(p => p.z), bow = frames.Max(p => p.z);
             layouts.Add(string.Join(";", frames.OrderBy(p => p.z).ThenBy(p => p.x)
                 .Select(p => new Vector2Int(p.x, p.z - stern))));
@@ -75,6 +81,7 @@ public sealed class ProceduralShipTests
             Assert.That(args[2], Is.EqualTo(turn));
         }
         Assert.That(openings, Does.Contain(2));
+        Assert.That(corridorLengths, Is.EquivalentTo(new[] { 2, 3 }));
         Assert.That(layouts.Count, Is.GreaterThanOrEqualTo(45));
         Assert.That(crossbars, Is.GreaterThan(0));
         Assert.That(splitHeads, Is.GreaterThan(0));
@@ -144,14 +151,15 @@ public sealed class ProceduralShipTests
         character.enabled = false;
         var body = player.GetComponent<Rigidbody>();
         var movement = player.GetComponent<PlayerMovement>();
-        var (axis, seam, across) = FindStaggeredPassage(data);
+        var (seam, across) = FindCorridorEntrance(data);
+        const int axis = 2;
         Vector3 floor = Vector3.up * .20f;
         floor[axis] = seam * VoxelMetrics.Size;
         floor[2 - axis] = across * VoxelMetrics.Size;
         // Give the frame-only test a flat walking surface at the future deck height.
         BoxCollider footing = new GameObject("Passage test footing").AddComponent<BoxCollider>();
         footing.transform.SetPositionAndRotation(starter.transform.TransformPoint(floor), starter.transform.rotation);
-        footing.size = axis == 0 ? new Vector3(2.5f, .1f, 1f) : new Vector3(1f, .1f, 2.5f);
+        footing.size = new Vector3(1f, .1f, 2.5f);
         Vector3 localStart = floor;
         localStart[axis] -= 1.5f * VoxelMetrics.Size;
         localStart.y = 2.5f * VoxelMetrics.Size;
@@ -159,7 +167,7 @@ public sealed class ProceduralShipTests
         player.transform.position = body.position = start;
         body.linearVelocity = Vector3.zero;
         Physics.SyncTransforms();
-        Vector3 direction = axis == 0 ? starter.transform.right : starter.transform.forward;
+        Vector3 direction = starter.transform.forward;
         deadline = Time.realtimeSinceStartup + 3f;
         while (Time.realtimeSinceStartup < deadline &&
             starter.transform.InverseTransformPoint(body.position)[axis] / VoxelMetrics.Size < seam + 1.5f)
@@ -211,22 +219,30 @@ public sealed class ProceduralShipTests
     private static VoxelStructure FindShip(StructureSystem structures, string id) =>
         structures.GetComponentsInChildren<VoxelStructure>().FirstOrDefault(ship => ship.Id == id);
 
-    private static (int axis, float seam, float center) FindStaggeredPassage(StructureData ship)
+    private static (int start, int length) FindCorridor(Vector3Int[] frames)
     {
-        var cells = ship.voxels.ToDictionary(v => v.position, v => v.type);
-        Vector3Int[] frames = ship.frameOrigins.Prepend(Vector3Int.zero).ToArray();
-        int size = FrameBlueprint.Size;
-        for (int i = 0; i < frames.Length; i++)
-        for (int j = 0; j < i; j++)
+        var origins = frames.ToHashSet();
+        int size = FrameBlueprint.Size, half = size / 2;
+        foreach (Vector3Int frame in frames)
         {
-            Vector3Int a = frames[i], b = frames[j];
-            int dx = Mathf.Abs(a.x - b.x), dz = Mathf.Abs(a.z - b.z);
-            int axis = dx == size && dz > 0 && dz < size ? 0 : dz == size && dx > 0 && dx < size ? 2 : -1;
-            if (axis < 0) continue;
-            var (width, center) = MeasurePassage(cells, a, b, axis);
-            if (width >= 2) return (axis, Mathf.Max(a[axis], b[axis]) - .5f, center);
+            if (frame.x != half || origins.Contains(frame - Vector3Int.forward * size)) continue;
+            int z = frame.z;
+            while (origins.Contains(new Vector3Int(half, 0, z)) && origins.Contains(new Vector3Int(-half, 0, z)))
+                z += size;
+            if (z - frame.z >= 2 * size) return (frame.z, (z - frame.z) / size);
         }
-        throw new InvalidOperationException("The starter has no staggered passage.");
+        throw new InvalidOperationException("No 2x2 frame area was generated.");
+    }
+
+    private static (float seam, float center) FindCorridorEntrance(StructureData ship)
+    {
+        int size = FrameBlueprint.Size;
+        var (start, _) = FindCorridor(ship.frameOrigins.Prepend(Vector3Int.zero).ToArray());
+        var cells = ship.voxels.ToDictionary(v => v.position, v => v.type);
+        Vector3Int neck = new(0, 0, start - size);
+        var (width, center) = MeasurePassage(cells, neck, new Vector3Int(size / 2, 0, start), 2);
+        Assert.That(width, Is.GreaterThanOrEqualTo(2));
+        return (start - .5f, center);
     }
 
     private static (int width, float center) MeasurePassage(Dictionary<Vector3Int, VoxelType> cells,
