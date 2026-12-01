@@ -34,7 +34,7 @@ internal static class WorldShipLayout
         {
             int count = Grow(frames, ref random, simpler: attempt == 3);
             if (count < MinFrames) continue;
-            StructureData ship = Bake(frames[..count]);
+            StructureData ship = Bake(frames[..count], random);
             if (ship == null) continue;
             ship.name = "Generated Ship Frame";
             return ship;
@@ -119,7 +119,7 @@ internal static class WorldShipLayout
         return joined;
     }
 
-    private static StructureData Bake(ReadOnlySpan<Vector3Int> frames)
+    private static StructureData Bake(ReadOnlySpan<Vector3Int> frames, uint interiorSeed)
     {
         StructureData ship = FrameBlueprint.Create(true);
         ship.frameOrigins = new List<Vector3Int>(frames.Length - 1);
@@ -133,7 +133,7 @@ internal static class WorldShipLayout
                     ship.voxels.Add(new StructureVoxelData(origin + edge, VoxelType.Dark_Ship_Metal));
         }
 
-        var cells = new HashSet<Vector3Int>(ship.voxels.Count);
+        var cells = new HashSet<Vector3Int>(ship.voxels.Count + frames.Length * Size * Size);
         foreach (var voxel in ship.voxels) cells.Add(voxel.position);
         for (int i = 0; i < frames.Length; i++)
         for (int j = 0; j < i; j++)
@@ -155,7 +155,9 @@ internal static class WorldShipLayout
             foreach (Vector3Int face in VoxelStructure.FaceNormals)
                 if (cells.Remove(cell + face)) connected.Enqueue(cell + face);
         }
-        return cells.Count == 0 ? ship : null;
+        if (cells.Count != 0) return null;
+        ShipInterior.Build(ship, cells, interiorSeed);
+        return ship;
     }
 
     private static bool HasPassage(HashSet<Vector3Int> cells, Vector3Int a, Vector3Int b, int axis)

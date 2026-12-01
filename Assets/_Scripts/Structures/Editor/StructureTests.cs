@@ -764,13 +764,16 @@ public sealed class StructureTests
         {
             Assert.That(ship.ConnectedCopy(out _).voxels.Count, Is.EqualTo(ship.voxels.Count));
             Assert.That(ship.voxels.All(v => (uint)v.position.y < FrameBlueprint.Size), Is.True);
+            ProceduralShipTests.VerifyInterior(ship.voxels.ToDictionary(v => v.position, v => v.type),
+                ship.frameOrigins.Prepend(Vector3Int.zero).ToArray());
             var modules = ship.voxels.GroupBy(v => Vector3Int.FloorToInt((Vector3)v.position / FrameBlueprint.Size));
             foreach (var module in modules)
             {
                 Vector3Int origin = module.Key * FrameBlueprint.Size;
                 var cells = module.Select(v => new StructureVoxelData(v.position - origin, v.type));
-                if (module.Key == Vector3Int.zero) Assert.That(cells, Is.EquivalentTo(master));
-                else Assert.That(cells, Is.SubsetOf(regular));
+                if (module.Key == Vector3Int.zero) Assert.That(master, Is.SubsetOf(cells));
+                else Assert.That(cells.Where(v => v.position.y == FrameBlueprint.Size - 1 && FrameBlueprint.ContainsEdge(v.position)),
+                    Is.SubsetOf(regular));
             }
         }
         try

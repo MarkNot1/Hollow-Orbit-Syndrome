@@ -19,7 +19,6 @@ public sealed class ProceduralShipTests
     public void SeededLayoutsHaveConnectedRailsAndClearSameLevelPassages()
     {
         var generate = Layout.GetMethod("Generate", StaticMethod);
-        var openings = new HashSet<int>();
         var layouts = new HashSet<string>();
         var corridorLengths = new HashSet<int>();
         int crossbars = 0, splitHeads = 0, sweptHeads = 0, outriggers = 0;
@@ -34,6 +33,7 @@ public sealed class ProceduralShipTests
             Assert.That(ship.voxels.All(v => v.position.y is >= 0 and <= 5), Is.True);
             var cells = ship.voxels.ToDictionary(v => v.position, v => v.type);
             Vector3Int[] frames = ship.frameOrigins.Prepend(Vector3Int.zero).ToArray();
+            VerifyInterior(cells, frames);
             var (corridorStart, corridorLength) = FindCorridor(frames);
             corridorLengths.Add(corridorLength);
             Assert.That(frames.Where(p => p.z == corridorStart - size).Select(p => p.x), Is.EqualTo(new[] { 0 }));
@@ -56,6 +56,7 @@ public sealed class ProceduralShipTests
             foreach (var cell in cells)
             {
                 Vector3Int p = cell.Key;
+                if (p.y != 0) continue; // The dividers, posts, and beams can be asymmetric.
                 Assert.That(cells.TryGetValue(new Vector3Int(last - p.x, p.y, p.z), out VoxelType mirror), Is.True);
                 Assert.That(mirror, Is.EqualTo(cell.Value));
             }
@@ -70,9 +71,6 @@ public sealed class ProceduralShipTests
                 Assert.That(dx < size && dz < size, Is.False);
                 int axis = dx == size && dz < size ? 0 : dz == size && dx < size ? 2 : -1;
                 if (axis < 0) continue;
-                int width = MeasurePassage(cells, frames[a], frames[b], axis).width;
-                Assert.That(width, Is.GreaterThanOrEqualTo(2));
-                openings.Add(width);
                 staggered |= delta[2 - axis] != 0;
             }
             Assert.That(staggered, Is.True);
@@ -80,13 +78,151 @@ public sealed class ProceduralShipTests
             Assert.That(JsonUtility.ToJson(generate.Invoke(null, args)), Is.EqualTo(JsonUtility.ToJson(ship)));
             Assert.That(args[2], Is.EqualTo(turn));
         }
-        Assert.That(openings, Does.Contain(2));
         Assert.That(corridorLengths, Is.EquivalentTo(new[] { 2, 3 }));
         Assert.That(layouts.Count, Is.GreaterThanOrEqualTo(45));
         Assert.That(crossbars, Is.GreaterThan(0));
         Assert.That(splitHeads, Is.GreaterThan(0));
         Assert.That(sweptHeads, Is.GreaterThan(0));
         Assert.That(outriggers, Is.GreaterThan(0));
+    }
+
+    [Test]
+    public void FlatDecksGetMultipleRoomsAndOnlyTheDoorsTheyNeed()
+    {
+        var type = typeof(StructureSystem).Assembly.GetType("ShipCompartments");
+        var plan = type.GetMethod("Plan", StaticMethod);
+        bool angled = false, sealedSharedWall = false, hullPost = false;
+        foreach (var (width, length) in new[] { (6, 42), (16, 36), (12, 10) })
+        {
+            var floor = new HashSet<Vector3Int>();
+            for (int z = 0; z < length; z++)
+            for (int x = 0; x < width; x++) floor.Add(new Vector3Int(x, 0, z));
+            for (uint seed = 0; seed < 16; seed++)
+            {
+                var deck = plan.Invoke(null, new object[] { floor, Vector3Int.zero, new Vector3Int(width - 1, 0, length - 1), seed });
+                var rooms = (byte[])deck.GetType().GetField("Rooms", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(deck);
+                var reserved = (byte[])deck.GetType().GetField("Reserved", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(deck);
+                int count = rooms.Where(IsRoom).Distinct().Count();
+                Assert.That(count, Is.GreaterThanOrEqualTo(length >= 36 ? 4 : 2), $"Deck {width}x{length}, seed {seed}");
+                Assert.That(reserved.Count(r => r == 3), Is.EqualTo(2 * (count - 1)));
+                var doors = new HashSet<(byte, byte)>();
+                var walls = new HashSet<(byte, byte)>();
+                for (int z = 0; z < length; z++)
+                for (int x = 0; x < width; x++)
+                {
+                    int i = x + z * width;
+                    hullPost |= reserved[i] == 3 && (x == 0 || x == width - 1 || z == 0 || z == length - 1);
+                    if (reserved[i] == 2)
+                    {
+                        int neighbors = (x > 0 && reserved[i - 1] == 2 ? 1 : 0) + (x + 1 < width && reserved[i + 1] == 2 ? 1 : 0) +
+                            (z > 0 && reserved[i - width] == 2 ? 1 : 0) + (z + 1 < length && reserved[i + width] == 2 ? 1 : 0);
+                        Assert.That(neighbors, Is.EqualTo(1), "Two doorway openings touch.");
+                    }
+                    if (rooms[i] == byte.MaxValue)
+                    {
+                        if (x > 0 && x + 1 < width) AddLink(walls, rooms[i - 1], rooms[i + 1]);
+                        if (z > 0 && z + 1 < length) AddLink(walls, rooms[i - width], rooms[i + width]);
+                    }
+                    if (x + 1 < width && z + 1 < length && IsRoom(rooms[i]) && IsRoom(rooms[i + 1]) &&
+                        IsRoom(rooms[i + width]) && IsRoom(rooms[i + width + 1]))
+                    {
+                        AddLink(doors, rooms[i], rooms[i + 1]);
+                        AddLink(doors, rooms[i], rooms[i + width]);
+                        AddLink(doors, rooms[i + width], rooms[i + width + 1]);
+                        AddLink(doors, rooms[i + 1], rooms[i + width + 1]);
+                    }
+                }
+                Assert.That(doors.Count, Is.EqualTo(count - 1));
+                sealedSharedWall |= walls.Except(doors).Any();
+                if (count != 2) continue;
+                var wall = Enumerable.Range(0, rooms.Length).Where(i => rooms[i] == byte.MaxValue).ToArray();
+                angled |= wall.Select(i => i % width).Distinct().Count() > 1 &&
+                    wall.Select(i => i / width).Distinct().Count() > 1;
+            }
+        }
+        Assert.That(angled, Is.True, "An angled partition was never generated.");
+        Assert.That(sealedSharedWall, Is.True, "Every shared wall was opened.");
+        Assert.That(hullPost, Is.True, "No doorway had a post on the hull edge.");
+    }
+
+    private static bool IsRoom(byte value) => value > 0 && value < byte.MaxValue;
+
+    private static void AddLink(HashSet<(byte, byte)> links, byte a, byte b)
+    {
+        if (a != b && IsRoom(a) && IsRoom(b)) links.Add(a < b ? (a, b) : (b, a));
+    }
+
+    [Test]
+    public void WallCleanupFillsSingleVoxelGapsAndKeepsDoorwayOpen()
+    {
+        Assembly assembly = typeof(StructureSystem).Assembly;
+        Type type = assembly.GetType("ShipDeckPlan"), bulkhead = assembly.GetType("ShipBulkhead");
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        const int size = 10, wall = 6;
+        var floor = new HashSet<Vector3Int>();
+        for (int z = 0; z < size; z++)
+        for (int x = 0; x < size; x++) floor.Add(new Vector3Int(x, 0, z));
+        var deck = Activator.CreateInstance(type, instance, null,
+            new object[] { floor, Vector3Int.zero, new Vector3Int(size - 1, 0, size - 1) }, null);
+        var cut = Activator.CreateInstance(bulkhead.GetNestedType("Cut", BindingFlags.NonPublic), instance, null,
+            new object[] { true, wall, 0, size, 0 }, null);
+        var door = Activator.CreateInstance(assembly.GetType("ShipDoorway"), instance, null, new[] { cut, (object)2 }, null);
+        var trial = (byte[])type.GetField("Trial", instance).GetValue(deck);
+        Array.Fill(trial, (byte)1);
+        foreach (int lane in new[] { 1, 4, 6, 9 }) trial[wall + lane * size] = byte.MaxValue;
+        bulkhead.GetMethod("CloseGaps", StaticMethod).Invoke(null, new object[] { deck, new RectInt(0, 0, size, size), (byte)1, door });
+        Assert.That(trial[wall + 5 * size], Is.EqualTo(byte.MaxValue));
+        foreach (int lane in new[] { 2, 3, 7, 8 }) Assert.That(trial[wall + lane * size], Is.EqualTo(1));
+    }
+
+    [TestCase(2, false)]
+    [TestCase(3, true)]
+    public void HullEdgeDoesNotCountTowardPassageWidth(int opening, bool reachable)
+    {
+        Assembly assembly = typeof(StructureSystem).Assembly;
+        Type type = assembly.GetType("ShipDeckPlan"), routesType = assembly.GetType("ShipDeckRoutes");
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        const int width = 8, length = 10, divider = 5;
+        var floor = new HashSet<Vector3Int>();
+        for (int z = 0; z < length; z++)
+        for (int x = 0; x < width; x++) floor.Add(new Vector3Int(x, 0, z));
+        var deck = Activator.CreateInstance(type, instance, null,
+            new object[] { floor, Vector3Int.zero, new Vector3Int(width - 1, 0, length - 1) }, null);
+        var routes = Activator.CreateInstance(routesType, instance, null, new[] { deck }, null);
+        var trial = (byte[])type.GetField("Trial", instance).GetValue(deck);
+        for (int z = 0; z < length; z++)
+        for (int x = 0; x < width; x++)
+            trial[x + z * width] = z < divider ? (byte)1 : z == divider && x < width - opening ? byte.MaxValue : (byte)2;
+        Assert.That(routesType.GetMethod("KeepsAccess", instance).Invoke(routes, new object[] { 1 + width, 2 }),
+            Is.EqualTo(reachable));
+    }
+
+    [TestCase(1, false)]
+    [TestCase(2, false)]
+    [TestCase(3, true)]
+    public void ParallelDividersAndHullRequireThreeClearVoxels(int gap, bool fits)
+    {
+        Assembly assembly = typeof(StructureSystem).Assembly;
+        Type type = assembly.GetType("ShipDeckPlan"), bulkhead = assembly.GetType("ShipBulkhead");
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        const int row = 4, start = 4, end = 8, length = 12;
+        var check = bulkhead.GetMethod("HasClearance", StaticMethod);
+        foreach (bool hull in new[] { false, true })
+        {
+            int width = hull ? row + gap + 2 : 12;
+            var cells = new HashSet<Vector3Int>();
+            for (int z = 0; z < length; z++)
+            for (int x = 0; x < width; x++) cells.Add(new Vector3Int(x, 0, z));
+            if (!hull)
+                for (int z = start; z < end; z++) cells.Add(new Vector3Int(row + gap + 1, 1, z));
+            var deck = Activator.CreateInstance(type, instance, null,
+                new object[] { cells, Vector3Int.zero, new Vector3Int(width - 1, 0, length - 1) }, null);
+            var rooms = (byte[])type.GetField("Rooms", instance).GetValue(deck);
+            var trial = (byte[])type.GetField("Trial", instance).GetValue(deck);
+            Array.Copy(rooms, trial, rooms.Length);
+            for (int z = start; z < end; z++) trial[row + z * width] = byte.MaxValue;
+            Assert.That(check.Invoke(null, new object[] { deck, new RectInt(0, 0, width, length) }), Is.EqualTo(fits));
+        }
     }
 
     [TestCase(-129, -2)]
@@ -151,23 +287,16 @@ public sealed class ProceduralShipTests
         character.enabled = false;
         var body = player.GetComponent<Rigidbody>();
         var movement = player.GetComponent<PlayerMovement>();
-        var (seam, across) = FindCorridorEntrance(data);
-        const int axis = 2;
-        Vector3 floor = Vector3.up * .20f;
-        floor[axis] = seam * VoxelMetrics.Size;
-        floor[2 - axis] = across * VoxelMetrics.Size;
-        // Give the frame-only test a flat walking surface at the future deck height.
-        BoxCollider footing = new GameObject("Passage test footing").AddComponent<BoxCollider>();
-        footing.transform.SetPositionAndRotation(starter.transform.TransformPoint(floor), starter.transform.rotation);
-        footing.size = new Vector3(1f, .1f, 2.5f);
-        Vector3 localStart = floor;
-        localStart[axis] -= 1.5f * VoxelMetrics.Size;
-        localStart.y = 2.5f * VoxelMetrics.Size;
+        var (axis, seam, across) = FindDividerEntrance(data.voxels.ToDictionary(v => v.position, v => v.type));
+        Vector3 localStart = new(0, 2.5f, 0);
+        localStart[axis] = seam - 1.5f;
+        localStart[2 - axis] = across;
+        localStart *= VoxelMetrics.Size;
         Vector3 start = starter.transform.TransformPoint(localStart);
         player.transform.position = body.position = start;
         body.linearVelocity = Vector3.zero;
         Physics.SyncTransforms();
-        Vector3 direction = starter.transform.forward;
+        Vector3 direction = axis == 0 ? starter.transform.right : starter.transform.forward;
         deadline = Time.realtimeSinceStartup + 3f;
         while (Time.realtimeSinceStartup < deadline &&
             starter.transform.InverseTransformPoint(body.position)[axis] / VoxelMetrics.Size < seam + 1.5f)
@@ -178,7 +307,6 @@ public sealed class ProceduralShipTests
             movement.Walk(player.transform.InverseTransformDirection(direction), false);
             yield return null;
         }
-        Object.Destroy(footing.gameObject);
         body.linearVelocity = Vector3.zero;
         Assert.That(starter.transform.InverseTransformPoint(body.position)[axis] / VoxelMetrics.Size,
             Is.GreaterThanOrEqualTo(seam + 1.5f));
@@ -219,6 +347,66 @@ public sealed class ProceduralShipTests
     private static VoxelStructure FindShip(StructureSystem structures, string id) =>
         structures.GetComponentsInChildren<VoxelStructure>().FirstOrDefault(ship => ship.Id == id);
 
+    internal static void VerifyInterior(Dictionary<Vector3Int, VoxelType> cells, Vector3Int[] frames)
+    {
+        int size = FrameBlueprint.Size;
+        foreach (Vector3Int frame in frames)
+        for (int x = 0; x < size; x++)
+        for (int z = 0; z < size; z++)
+        {
+            Vector3Int p = frame + new Vector3Int(x, 0, z);
+            Assert.That(cells.TryGetValue(p, out VoxelType material), Is.True);
+            if (FrameBlueprint.ContainsEdge(p)) Assert.That(material, Is.EqualTo(FrameBlueprint.MasterVoxelType(p)));
+            else if (material != VoxelType.Ship_Metal)
+            {
+                Assert.That(material, Is.EqualTo(VoxelType.Dark_Ship_Metal));
+                Assert.That(FrameBlueprint.ContainsEdge(p - frame), Is.True);
+            }
+        }
+        Vector3Int outer = frames.OrderBy(p => p.x).ThenBy(p => p.z).First();
+        Assert.That(cells[outer], Is.EqualTo(VoxelType.Dark_Ship_Metal));
+
+        var dividers = ReadDividerCells(cells, frames);
+        Assert.That(dividers, Is.Not.Empty);
+        Assert.That(dividers.All(v => v.Key.y > 0 && v.Key.y < size && v.Value == VoxelType.Dark_Ship_Metal), Is.True);
+        FindDividerEntrance(cells);
+        foreach (var divider in dividers.Where(v => v.Key.y == 1))
+        {
+            Vector3Int beam = divider.Key + Vector3Int.up * (size - 2);
+            Assert.That(cells.TryGetValue(beam, out VoxelType metal) && metal == VoxelType.Dark_Ship_Metal, Is.True);
+        }
+        foreach (var divider in dividers.Where(v => v.Key.y == 1))
+        foreach (Vector3Int tangent in new[] { Vector3Int.right, Vector3Int.forward, Vector3Int.left, Vector3Int.back })
+        {
+            Vector3Int a = divider.Key, b = a + tangent;
+            if (!cells.ContainsKey(b)) continue;
+            var normal = new Vector3Int(tangent.z, 0, tangent.x);
+            VerifyWallSide(cells, a, b, normal);
+            VerifyWallSide(cells, a, b, -normal);
+        }
+    }
+
+    private static void VerifyWallSide(Dictionary<Vector3Int, VoxelType> cells, Vector3Int a, Vector3Int b, Vector3Int normal)
+    {
+        for (int distance = 1; distance <= 4; distance++)
+        {
+            a += normal;
+            b += normal;
+            bool aOnDeck = cells.ContainsKey(a - Vector3Int.up), bOnDeck = cells.ContainsKey(b - Vector3Int.up);
+            if (!aOnDeck || !bOnDeck)
+            {
+                Assert.That(aOnDeck || bOnDeck, Is.True, $"Hallway beside the hull is narrower than three at {a} and {b}");
+                return;
+            }
+            if (distance <= 3)
+                Assert.That(cells.ContainsKey(a) && cells.ContainsKey(b), Is.False,
+                    $"Hallway between walls is narrower than three at {a} and {b}");
+        }
+    }
+
+    private static KeyValuePair<Vector3Int, VoxelType>[] ReadDividerCells(Dictionary<Vector3Int, VoxelType> cells,
+        Vector3Int[] frames) => cells.Where(v => v.Key.y > 0 && !frames.Any(f => FrameBlueprint.ContainsEdge(v.Key - f))).ToArray();
+
     private static (int start, int length) FindCorridor(Vector3Int[] frames)
     {
         var origins = frames.ToHashSet();
@@ -234,35 +422,43 @@ public sealed class ProceduralShipTests
         throw new InvalidOperationException("No 2x2 frame area was generated.");
     }
 
-    private static (float seam, float center) FindCorridorEntrance(StructureData ship)
+    private static (int axis, float seam, float center) FindDividerEntrance(Dictionary<Vector3Int, VoxelType> cells)
     {
-        int size = FrameBlueprint.Size;
-        var (start, _) = FindCorridor(ship.frameOrigins.Prepend(Vector3Int.zero).ToArray());
-        var cells = ship.voxels.ToDictionary(v => v.position, v => v.type);
-        Vector3Int neck = new(0, 0, start - size);
-        var (width, center) = MeasurePassage(cells, neck, new Vector3Int(size / 2, 0, start), 2);
-        Assert.That(width, Is.GreaterThanOrEqualTo(2));
-        return (start - .5f, center);
+        foreach (Vector3Int wall in cells.Keys)
+        {
+            if (wall.y != 1 || !HasDoorPost(cells, wall)) continue;
+            for (int axis = 0; axis <= 2; axis += 2)
+            {
+                int across = 2 - axis, seam = wall[axis], start = wall[across] + 1;
+                Vector3Int far = wall;
+                far[across] += 3;
+                if (!HasDoorPost(cells, far)) continue;
+                bool open = true;
+                for (int a = start; a <= start + 1 && open; a++)
+                for (int d = seam - 2; d <= seam + 1 && open; d++)
+                {
+                    Vector3Int floor = default;
+                    floor[axis] = d;
+                    floor[across] = a;
+                    open = cells.ContainsKey(floor) && cells.ContainsKey(floor + Vector3Int.left) &&
+                        cells.ContainsKey(floor + Vector3Int.right) && cells.ContainsKey(floor + Vector3Int.forward) &&
+                        cells.ContainsKey(floor + Vector3Int.back);
+                    for (int y = 1; y <= 4 && open; y++)
+                        open = !cells.ContainsKey(floor + Vector3Int.up * y);
+                    if (open && d == seam)
+                        open = cells.TryGetValue(floor + Vector3Int.up * 5, out VoxelType beam) && beam == VoxelType.Dark_Ship_Metal;
+                }
+                if (open) return (axis, seam - .5f, start + .5f);
+            }
+        }
+        throw new InvalidOperationException("The ship has no walkable doorway.");
     }
 
-    private static (int width, float center) MeasurePassage(Dictionary<Vector3Int, VoxelType> cells,
-        Vector3Int a, Vector3Int b, int axis)
+    private static bool HasDoorPost(Dictionary<Vector3Int, VoxelType> cells, Vector3Int post)
     {
-        int size = FrameBlueprint.Size, across = 2 - axis, seam = Mathf.Max(a[axis], b[axis]);
-        int from = Mathf.Max(a[across], b[across]), to = Mathf.Min(a[across], b[across]) + size - 1;
-        int run = 0, width = 0;
-        float center = 0;
-        for (int x = from; x <= to; x++)
-        {
-            bool open = true;
-            for (int y = 1; y < size - 1; y++)
-                open &= !cells.ContainsKey(axis == 0 ? new(seam - 1, y, x) : new(x, y, seam - 1))
-                    && !cells.ContainsKey(axis == 0 ? new(seam, y, x) : new(x, y, seam));
-            run = open ? run + 1 : 0;
-            if (run <= width) continue;
-            width = run;
-            center = x - (run - 1) * .5f;
-        }
-        return (width, center);
+        for (int y = 0; y < 5; y++)
+            if (!cells.TryGetValue(post + Vector3Int.up * y, out VoxelType voxel) || voxel != VoxelType.Dark_Ship_Metal)
+                return false;
+        return true;
     }
 }

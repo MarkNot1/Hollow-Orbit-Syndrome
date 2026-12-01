@@ -21,7 +21,11 @@ public sealed partial class StructureSystem
             throw new InvalidDataException("Unsupported ship frame catalog format.");
         var ships = new List<StructureData>(frames.layouts.Length);
         foreach (ShipFrameLayout layout in frames.layouts)
-            ships.Add(layout?.Generate() ?? throw new InvalidDataException("A ship frame layout is missing."));
+        {
+            StructureData ship = layout?.Generate() ?? throw new InvalidDataException("A ship frame layout is missing.");
+            ShipInterior.Build(ship);
+            ships.Add(ship);
+        }
         ValidateAndSortShips(ships);
         return builtInShips = ships;
     }
