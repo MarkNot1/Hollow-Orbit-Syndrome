@@ -217,6 +217,20 @@ public sealed partial class StructureSystem : MonoBehaviour
         preview.Show(blueprintData, placement);
     }
 
+    internal SpecialPrefabData GetFloorEquipment(string id) =>
+        prefabDatabase != null && prefabDatabase.TryGetPrefab(id, out var prefab) && prefab.ShipFloorMounted ? prefab : null;
+
+    internal void ShowEquipmentPreview(RaycastHit hit, SpecialPrefabData equipment, int turns)
+    {
+        var ship = hit.collider != null ? hit.collider.GetComponent<StructureChunk>()?.Structure : null;
+        if (framePreviewMaterial == null || ship == null || equipment?.Prefab == null ||
+            !equipment.Prefab.TryGetComponent(out MeshFilter filter) || filter.sharedMesh == null ||
+            !ship.TryGetFloorEquipmentPlacement(hit, equipment, turns, out var placement))
+        { HideBlueprintPreview(); return; }
+        preview ??= new FramePlacementPreview(framePreviewMaterial);
+        preview.Show(filter.sharedMesh, placement);
+    }
+
     public void HideBlueprintPreview() => preview?.Hide();
     private void OnDisable()
     {

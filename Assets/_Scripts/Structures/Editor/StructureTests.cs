@@ -556,6 +556,50 @@ public sealed class StructureTests
     }
 
     [Test]
+    public void PilotRigRotatesItsFootprintAndSurvivesSavingOnAShipFloor()
+    {
+        VoxelStructure ship = NewShip();
+        ship.transform.rotation = Quaternion.Euler(0, 30, 0);
+        for (int z = 2; z <= 3; z++)
+        for (int x = 2; x <= 4; x++) ship.SetVoxel(new Vector3Int(x, 0, z), VoxelType.Ship_Metal);
+        ship.SetVoxel(new Vector3Int(4, 5, 2), VoxelType.Ship_Metal);
+        ship.SetVoxel(new Vector3Int(4, 4, 2), VoxelType.Ship_Metal);
+        ship.RebuildMeshes();
+        Assert.That(prefabs.TryGetPrefab("PilotRig", out var equipment), Is.True);
+        Assert.That(equipment.SizeInVoxels, Is.EqualTo(new Vector3Int(2, 3, 3)));
+        Assert.That(equipment.Prefab.GetComponent<MeshFilter>().sharedMesh.bounds.size.y, Is.EqualTo(1.5f).Within(.0001f));
+        Assert.That(ship.TryPlacePrefab(Hit(ship, Vector3Int.zero, Vector3Int.left), "PilotRig"), Is.False);
+        var aim = new Vector3(3.25f, 0, 2.25f);
+        var hit = Hit(ship, aim, Vector3Int.up);
+        Assert.That(ship.TryPlacePrefab(hit, "PilotRig"), Is.False, "The unrotated rig needs a third floor row.");
+        var obstruction = new Vector3Int(2, 1, 3);
+        ship.SetVoxel(obstruction, VoxelType.Ship_Metal);
+        Assert.That(ship.TryPlacePrefab(hit, "PilotRig", 1), Is.False);
+        ship.RemoveVoxel(obstruction);
+
+        typeof(StructureSystem).GetMethod("ShowEquipmentPreview", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(system, new object[] { hit, equipment, 1 });
+        GameObject preview = GameObject.Find("Frame placement preview");
+        Assert.That(preview, Is.Not.Null);
+        Assert.That(preview.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(equipment.Prefab.GetComponent<MeshFilter>().sharedMesh));
+        var position = preview.transform.position;
+        var rotation = preview.transform.rotation;
+        Assert.That(ship.TryPlacePrefab(hit, "PilotRig", 1), Is.True);
+        var rig = ship.Attachments.Single();
+        Assert.That(rig.transform.position, Is.EqualTo(position));
+        Assert.That(Quaternion.Angle(rig.transform.rotation, rotation), Is.LessThan(.01f));
+        Assert.That(Quaternion.Angle(rig.transform.localRotation, Quaternion.Euler(0, 90, 0)), Is.LessThan(.01f));
+        Assert.That(rig.GetComponent<SpecialPrefabInteractable>(), Is.Null);
+        Assert.That(ship.TryPlacePrefab(hit, "PilotRig", 1), Is.False);
+
+        system.RestoreJson(system.CaptureJson());
+        rig = system.GetComponentInChildren<VoxelStructure>().Attachments.Single();
+        Assert.That(rig.Data.prefabId, Is.EqualTo("PilotRig"));
+        Assert.That(Quaternion.Angle(rig.transform.localRotation, Quaternion.Euler(0, 90, 0)), Is.LessThan(.01f));
+        Assert.That(Vector3.Distance(rig.transform.position, position), Is.LessThan(.001f));
+    }
+
+    [Test]
     public void SaveFileRoundTripsAndKeepsThePreviousSnapshotAsBackup()
     {
         string path = Path.Combine(Path.GetTempPath(), "structure-" + Guid.NewGuid().ToString("N") + ".json");
@@ -757,15 +801,17 @@ public sealed class StructureTests
     {
         string path = Path.Combine(Path.GetTempPath(), "ship-library-" + Guid.NewGuid().ToString("N") + ".json");
         var builtIn = system.ReadBuiltInShips();
-        Assert.That(builtIn.Select(ship => ship.name), Is.EquivalentTo(new[] { "Mule Cargo Shuttle", "Pathfinder Scout" }));
+        var rooms = new Dictionary<string, int> { ["Kestrel Starter"] = 3, ["Mule Cargo Shuttle"] = 7, ["Pathfinder Scout"] = 5 };
+        Assert.That(builtIn.Select(ship => ship.name), Is.EquivalentTo(rooms.Keys));
         var master = FrameBlueprint.Create(true).voxels;
         var regular = FrameBlueprint.Create(false).voxels;
         foreach (var ship in builtIn)
         {
             Assert.That(ship.ConnectedCopy(out _).voxels.Count, Is.EqualTo(ship.voxels.Count));
             Assert.That(ship.voxels.All(v => (uint)v.position.y < FrameBlueprint.Size), Is.True);
-            ProceduralShipTests.VerifyInterior(ship.voxels.ToDictionary(v => v.position, v => v.type),
-                ship.frameOrigins.Prepend(Vector3Int.zero).ToArray());
+            var geometry = ship.voxels.ToDictionary(v => v.position, v => v.type);
+            ProceduralShipTests.VerifyInterior(geometry, ship.frameOrigins.Prepend(Vector3Int.zero).ToArray());
+            Assert.That(ProceduralShipTests.FindDividerEntrances(geometry).Count(), Is.EqualTo(rooms[ship.name] - 1), ship.name);
             var modules = ship.voxels.GroupBy(v => Vector3Int.FloorToInt((Vector3)v.position / FrameBlueprint.Size));
             foreach (var module in modules)
             {

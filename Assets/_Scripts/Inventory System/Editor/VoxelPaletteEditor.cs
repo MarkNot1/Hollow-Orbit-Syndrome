@@ -21,7 +21,7 @@ public static class VoxelPaletteEditor
     [MenuItem("Tools/Voxels/Regenerate Inventory Visuals")]
     public static void Regenerate()
     {
-        foreach (string id in Types.Select(t => t.ToString()).Concat(new[] { "Circuit", "MetalFrame", "MasterFrame", "Shared" }))
+        foreach (string id in Types.Select(t => t.ToString()).Concat(new[] { "Circuit", "PilotRig", "MetalFrame", "MasterFrame", "Shared" }))
             Directory.CreateDirectory($"{AssetFolder}/{id}");
         AssetDatabase.Refresh();
         VoxelDataSO database = AssetDatabase.LoadAssetAtPath<VoxelDataSO>("Assets/_Scripts/World Generation/VoxelData.asset");
@@ -40,20 +40,29 @@ public static class VoxelPaletteEditor
 
         SpecialPrefabDatabaseSO specials = AssetDatabase.LoadAssetAtPath<SpecialPrefabDatabaseSO>(
             "Assets/_Scripts/World Generation/SpecialPrefabDatabase.asset");
-        if (!specials.TryGetPrefab("Circuit", out SpecialPrefabData circuit))
-            throw new InvalidOperationException("Circuit is missing from the special prefab database.");
-        GameObject circuitVisual = new("Circuit");
-        try
-        {
-            CopyVisuals(circuit.Prefab.transform, circuitVisual.transform, true);
-            NormalizeVisual(circuitVisual);
-            SaveItem("Circuit", "Circuit", circuitVisual, ItemPlacementKind.SpecialPrefab, VoxelType.Nothing);
-        }
-        finally { UnityEngine.Object.DestroyImmediate(circuitVisual); }
+        GenerateSpecial(specials, "Circuit");
+        GenerateSpecial(specials, "PilotRig");
         GenerateFrame(database, material, false);
         GenerateFrame(database, material, true);
         AssetDatabase.SaveAssets();
         Debug.Log("Regenerated voxel inventory visuals and frame blueprints.");
+    }
+
+    internal static void GenerateSpecial(SpecialPrefabDatabaseSO specials, string id)
+    {
+        if (!specials.TryGetPrefab(id, out SpecialPrefabData entry) || entry.Prefab == null)
+            throw new InvalidOperationException($"{id} is missing from the special prefab database.");
+        GameObject visual = new(entry.DisplayName);
+        try
+        {
+            CopyVisuals(entry.Prefab.transform, visual.transform, true);
+            NormalizeVisual(visual);
+            string description = entry.ShipFloorMounted
+                ? $"Needs a {entry.SizeInVoxels.x} x {entry.SizeInVoxels.z} ship floor and {entry.SizeInVoxels.y} clear voxels above. Press R to rotate and right-click to place."
+                : "A surface-mounted circuit. Place on a voxel face, then press F to inspect it.";
+            SaveItem(id, entry.DisplayName, visual, ItemPlacementKind.SpecialPrefab, VoxelType.Nothing, description);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(visual); }
     }
 
     private static void GenerateFrame(VoxelDataSO database, Material material, bool master)
@@ -187,7 +196,8 @@ public static class VoxelPaletteEditor
         }
     }
 
-    private static void SaveItem(string id, string displayName, GameObject visual, ItemPlacementKind kind, VoxelType type)
+    private static void SaveItem(string id, string displayName, GameObject visual, ItemPlacementKind kind, VoxelType type,
+        string description = null)
     {
         string iconPath = $"{AssetFolder}/{id}/{id}.png";
         RenderIcon(visual, iconPath);
@@ -226,9 +236,7 @@ public static class VoxelPaletteEditor
         item.voxelType = type;
         item.specialPrefabId = kind == ItemPlacementKind.SpecialPrefab ? id : "";
         item.unlimited = true;
-        item.description = kind == ItemPlacementKind.SpecialPrefab
-            ? "A surface-mounted circuit. Place on a voxel face, then press F to inspect it."
-            : "Unlimited building voxel. Equip it and right-click a surface to place it.";
+        item.description = description ?? "Unlimited building voxel. Equip it and right-click a surface to place it.";
         EditorUtility.SetDirty(item);
     }
 
@@ -293,7 +301,7 @@ public static class VoxelPaletteEditor
             SerializedProperty slots = serialized.FindProperty("hotbarItems");
             string[] names = Types.Take(4).Select(t => t.ToString())
                 .Concat(new[] { "Circuit", "MasterFrame", "MetalFrame" })
-                .Concat(Types.Skip(4).Select(t => t.ToString())).ToArray();
+                .Concat(Types.Skip(4).Select(t => t.ToString())).Append("PilotRig").ToArray();
             slots.arraySize = 6;
             for (int i = 0; i < names.Length; i++)
             {

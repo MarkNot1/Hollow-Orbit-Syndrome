@@ -80,7 +80,9 @@ public sealed partial class StructureSystem
         using var timer = GenerateShipMarker.Auto();
         try
         {
-            StructureData ship = WorldShipLayout.Generate(world.mapSeedOffset, site, out int turn);
+            int turn = 0;
+            StructureData ship = site == Vector2Int.zero ? ReadShipCatalog().BuildStarter()
+                : WorldShipLayout.Generate(world.mapSeedOffset, site, out turn);
             ship.id = WorldShipLayout.SiteId(shipSitePrefix, site);
             ship.rotation = Quaternion.Euler(0, 90 * turn, 0);
             if (!TrySetShipElevation(ship, center, turn)) return;

@@ -9,15 +9,25 @@ public sealed class ShipFrameLayout
     public const int MinimumAttachedFrames = 6;
     public string id, name;
     public Vector3Int[] frames; // Module coordinates relative to the Master Frame at zero.
+    public int roomCount;
 
     private static readonly (Vector3Int cell, int edges)[] RegularFrame = CacheFrameEdges();
 
-    public StructureData Generate()
+    internal StructureData BuildShip(int minimumAttachedFrames = MinimumAttachedFrames)
+    {
+        StructureData ship = Generate(minimumAttachedFrames);
+        ShipInterior.Build(ship, roomCount: roomCount);
+        return ship;
+    }
+
+    public StructureData Generate() => Generate(MinimumAttachedFrames);
+
+    private StructureData Generate(int minimumAttachedFrames)
     {
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name))
             throw new InvalidDataException("A ship frame layout needs an ID and name.");
-        if (frames == null || frames.Length < MinimumAttachedFrames)
-            throw new InvalidDataException($"A ship needs at least {MinimumAttachedFrames} attached frames.");
+        if (frames == null || frames.Length < minimumAttachedFrames)
+            throw new InvalidDataException($"A ship needs at least {minimumAttachedFrames} attached frames.");
         foreach (Vector3Int frame in frames)
             if (frame.y != 0) throw new InvalidDataException("Ship frames must be on the Master Frame's level.");
 
@@ -158,5 +168,8 @@ public sealed class ShipFrameLayout
 internal sealed class ShipFrameCatalog
 {
     public int version;
+    public ShipFrameLayout starter;
     public ShipFrameLayout[] layouts;
+
+    internal StructureData BuildStarter() => starter.BuildShip(minimumAttachedFrames: 4);
 }

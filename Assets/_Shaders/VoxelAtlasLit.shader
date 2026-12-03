@@ -6,6 +6,7 @@ Shader "HollowOrbit/Voxel Atlas Lit"
         [MainColor] _BaseColor("Base Color", Color) = (1,1,1,1)
         _VoxelAtlasTileSize("Atlas Tile Size", Vector) = (0.0625,0.0625,0,0)
         _VoxelAtlasInset("Atlas Inset", Float) = 0.001
+        [Toggle(_VOXEL_OPAQUE_PROP)] _VoxelOpaqueProp("Opaque Prop", Float) = 0
         _VoxelTopBottom("Item Top / Bottom Tiles", Vector) = (0,0,0,0)
         _VoxelSide("Item Side Tile", Vector) = (0,0,0,0)
     }
@@ -62,6 +63,7 @@ Shader "HollowOrbit/Voxel Atlas Lit"
             #pragma target 3.5
             #pragma vertex Vert
             #pragma shader_feature_local_vertex _ _VOXEL_ITEM
+            #pragma shader_feature_local_fragment _ _VOXEL_OPAQUE_PROP
             #pragma fragment Frag
             #pragma multi_compile_fog
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
@@ -104,6 +106,9 @@ Shader "HollowOrbit/Voxel Atlas Lit"
 
             half4 Frag(Varyings input) : SV_Target
             {
+                #if defined(_VOXEL_OPAQUE_PROP)
+                half4 albedo = half4(SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, input.uv).rgb * _BaseColor.rgb, 1);
+                #else
                 half4 albedo;
                 UNITY_BRANCH if (input.farMode > 0.5h)
                 {
@@ -118,6 +123,7 @@ Shader "HollowOrbit/Voxel Atlas Lit"
                     albedo = SampleAtlas(input.uv, input.tiledUv);
                     clip(albedo.a - 0.5h);
                 }
+                #endif
                 half3 normalWS = normalize(input.normalWS);
                 // Do not sample the camera-bounded main-light shadow atlas here.
                 // Its 50-unit cutoff formed a moving dark circle in both Game and
@@ -148,6 +154,7 @@ Shader "HollowOrbit/Voxel Atlas Lit"
             #pragma target 3.5
             #pragma vertex ShadowVert
             #pragma shader_feature_local_vertex _ _VOXEL_ITEM
+            #pragma shader_feature_local_fragment _ _VOXEL_OPAQUE_PROP
             #pragma fragment ShadowFrag
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
@@ -196,8 +203,10 @@ Shader "HollowOrbit/Voxel Atlas Lit"
 
             half4 ShadowFrag(ShadowVaryings input) : SV_Target
             {
+                #if !defined(_VOXEL_OPAQUE_PROP)
                 if (input.tiledUv.x >= -1.5)
                     clip(SampleAtlas(input.uv, input.tiledUv).a - 0.5h);
+                #endif
                 return 0;
             }
             ENDHLSL

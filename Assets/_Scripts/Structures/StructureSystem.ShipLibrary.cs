@@ -6,6 +6,7 @@ using UnityEngine;
 public sealed partial class StructureSystem
 {
     public const int MaxShipNameLength = 48;
+    private ShipFrameCatalog shipCatalog;
     private List<StructureData> builtInShips;
     public StructureData SelectedShip { get; private set; }
     private Bounds[] attachmentBounds = Array.Empty<Bounds>();
@@ -14,20 +15,23 @@ public sealed partial class StructureSystem
     public IReadOnlyList<StructureData> ReadBuiltInShips()
     {
         if (builtInShips != null) return builtInShips;
+        ShipFrameCatalog catalog = ReadShipCatalog();
+        var ships = new List<StructureData>(catalog.layouts.Length + 1) { catalog.BuildStarter() };
+        foreach (ShipFrameLayout layout in catalog.layouts)
+            ships.Add(layout?.BuildShip() ?? throw new InvalidDataException("A ship frame layout is missing."));
+        ValidateAndSortShips(ships);
+        return builtInShips = ships;
+    }
+
+    private ShipFrameCatalog ReadShipCatalog()
+    {
+        if (shipCatalog != null) return shipCatalog;
         TextAsset catalog = Resources.Load<TextAsset>("ShipLibrary");
         if (catalog == null) throw new FileNotFoundException("The bundled ship catalog is missing.");
         ShipFrameCatalog frames = JsonUtility.FromJson<ShipFrameCatalog>(catalog.text);
-        if (frames == null || frames.version != 1 || frames.layouts == null)
+        if (frames == null || frames.version != 1 || frames.starter == null || frames.layouts == null)
             throw new InvalidDataException("Unsupported ship frame catalog format.");
-        var ships = new List<StructureData>(frames.layouts.Length);
-        foreach (ShipFrameLayout layout in frames.layouts)
-        {
-            StructureData ship = layout?.Generate() ?? throw new InvalidDataException("A ship frame layout is missing.");
-            ShipInterior.Build(ship);
-            ships.Add(ship);
-        }
-        ValidateAndSortShips(ships);
-        return builtInShips = ships;
+        return shipCatalog = frames;
     }
 
     public List<StructureData> ReadSavedShips(string path = null)

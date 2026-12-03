@@ -1,7 +1,7 @@
 internal readonly struct ShipDoorway
 {
-    private const byte Approach = 1;
-    internal const byte Opening = 2, Post = 3;
+    private const byte Approach = 1, Opening = 2;
+    internal const byte Post = 3;
     private readonly bool alongX;
     private readonly int seam, lane;
 

@@ -8,6 +8,9 @@ public class PlayerPlacementController : MonoBehaviour
     [SerializeField] private Inventory inventory;
     private PlayerInput playerInput;
     private StructureSystem structures;
+    private ItemSO equippedItem;
+    private SpecialPrefabData floorEquipment;
+    private int quarterTurns, lastRotationFrame = -1;
 
     private void Awake()
     {
@@ -29,12 +32,35 @@ public class PlayerPlacementController : MonoBehaviour
             else structures.HideBlueprintPreview();
             return;
         }
-        ItemSO item = inventory != null ? inventory.EquippedItem : null;
-        if (structures != null && inventory != null && !inventory.IsOpen && playerInput != null &&
-            !playerInput.IsGameplayInputBlocked && item != null && inventory.GetAmount(item) > 0 &&
-            item.placementKind == ItemPlacementKind.StructureBlueprint && playerInput.TryGetReticleHit(out RaycastHit hit))
-            structures.ShowBlueprintPreview(hit, item.structureBlueprint);
-        else if (structures != null) structures.HideBlueprintPreview();
+        if (structures == null) return;
+        if (inventory == null || inventory.IsOpen || playerInput == null || playerInput.IsGameplayInputBlocked)
+        { structures.HideBlueprintPreview(); return; }
+        ItemSO item = GetPlacementItem();
+        if (item == null || inventory.GetAmount(item) <= 0 ||
+            (floorEquipment == null && item.placementKind != ItemPlacementKind.StructureBlueprint) ||
+            !playerInput.TryGetReticleHit(out RaycastHit hit))
+        { structures.HideBlueprintPreview(); return; }
+        if (floorEquipment != null) structures.ShowEquipmentPreview(hit, floorEquipment, quarterTurns);
+        else structures.ShowBlueprintPreview(hit, item.structureBlueprint);
+    }
+
+    private ItemSO GetPlacementItem()
+    {
+        ItemSO item = inventory.EquippedItem;
+        if (item != equippedItem)
+        {
+            equippedItem = item;
+            floorEquipment = item != null && item.placementKind == ItemPlacementKind.SpecialPrefab
+                ? structures?.GetFloorEquipment(item.specialPrefabId) : null;
+            quarterTurns = 0;
+        }
+        if (floorEquipment != null && Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame &&
+            lastRotationFrame != Time.frameCount)
+        {
+            quarterTurns = (quarterTurns + 1) & 3;
+            lastRotationFrame = Time.frameCount;
+        }
+        return item;
     }
 
     private void OnDisable()
@@ -49,7 +75,7 @@ public class PlayerPlacementController : MonoBehaviour
             playerInput.IsGameplayInputBlocked) return false;
         if (structures != null && structures.SelectedShip != null)
             return playerInput.TryGetReticleHit(out RaycastHit shipHit) && structures.TryPlaceSavedShip(shipHit);
-        ItemSO item = inventory.EquippedItem;
+        ItemSO item = GetPlacementItem();
         if (item == null || inventory.GetAmount(item) <= 0 || item.placementKind == ItemPlacementKind.None ||
             !playerInput.TryGetReticleHit(out RaycastHit hit)) return false;
 
@@ -61,7 +87,7 @@ public class PlayerPlacementController : MonoBehaviour
             ItemPlacementKind.TerrainVoxel => structure != null
                 ? structure.TryPlaceVoxel(hit, item.voxelType) : terrain && world.PlaceVoxel(hit, item.voxelType),
             ItemPlacementKind.SpecialPrefab => structure != null
-                ? structure.TryPlacePrefab(hit, item.specialPrefabId) : terrain && world.PlaceSpecialPrefab(hit, item.specialPrefabId),
+                ? structure.TryPlacePrefab(hit, item.specialPrefabId, quarterTurns) : terrain && world.PlaceSpecialPrefab(hit, item.specialPrefabId),
             ItemPlacementKind.StructureBlueprint => structures != null && structures.TryPlaceBlueprint(hit, item.structureBlueprint),
             _ => false
         };

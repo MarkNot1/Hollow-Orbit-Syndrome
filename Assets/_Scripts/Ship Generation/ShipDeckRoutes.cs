@@ -12,7 +12,7 @@ internal sealed class ShipDeckRoutes
         int area = deck.Rooms.Length;
         baseline = new bool[area];
         visited = new bool[area];
-        queue = new int[area];
+        queue = deck.Queue;
         int start = deck.MasterSpawn;
         if ((uint)start >= area || !CanStand(deck.Rooms, start))
             for (start = 0; start < area && !CanStand(deck.Rooms, start); start++) { }

@@ -31,7 +31,7 @@ public class SpecialVoxelManager : MonoBehaviour
 
     public bool PlaceSpecialPrefab(RaycastHit hit, SpecialPrefabData prefabData)
     {
-        if (prefabData == null || prefabData.Prefab == null || !EnsureWorldReady())
+        if (prefabData == null || prefabData.Prefab == null || prefabData.ShipFloorMounted || !EnsureWorldReady())
             return false;
 
         return PlaceSpecialPrefab(
@@ -196,6 +196,11 @@ public class SpecialVoxelManager : MonoBehaviour
     {
         if (prefab?.Prefab == null) return null;
         GameObject instance = Instantiate(prefab.Prefab, parent);
+        if (prefab.ShipFloorMounted)
+        {
+            EnsureCollider(instance);
+            return instance;
+        }
         instance.transform.localPosition = (Vector3)surface * VoxelMetrics.Size +
             (Vector3)normal * (VoxelMetrics.Size * 0.5f + SurfaceOffset);
         instance.transform.localRotation = GetSurfaceRotation(normal);

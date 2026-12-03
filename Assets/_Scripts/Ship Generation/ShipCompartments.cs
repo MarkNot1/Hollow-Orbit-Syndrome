@@ -4,17 +4,18 @@ using UnityEngine;
 
 internal static class ShipCompartments
 {
-    private const int MaxRooms = 8;
+    internal const int MaxRooms = 8;
 
-    internal static ShipDeckPlan Plan(HashSet<Vector3Int> occupied, Vector3Int min, Vector3Int max, uint seed)
+    internal static ShipDeckPlan Plan(HashSet<Vector3Int> occupied, Vector3Int min, Vector3Int max, uint seed, int roomLimit)
     {
         var deck = new ShipDeckPlan(occupied, min, max);
         var routes = new ShipDeckRoutes(deck);
         var random = new System.Random(unchecked((int)seed));
         byte count = 1, equipmentRoom = 1;
-        for (byte room = 1; room <= count && count < MaxRooms; room++)
-            while (count < MaxRooms && TrySplit(deck, routes, room, (byte)(count + 1), random, ref equipmentRoom))
+        for (byte room = 1; room <= count && count < roomLimit; room++)
+            while (count < roomLimit && TrySplit(deck, routes, room, (byte)(count + 1), random, ref equipmentRoom))
                 count++;
+        deck.RoomCount = count;
         return deck;
     }
 

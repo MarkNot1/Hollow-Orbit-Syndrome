@@ -3950,6 +3950,8 @@ MonoBehaviour:
     amount: 1
   - item: {fileID: 11400000, guid: 77b83e619fdffb44f8a68b06d37fcb76, type: 2}
     amount: 1
+  - item: {fileID: 11400000, guid: 95f0791d9822f884cbed8bf2bc992663, type: 2}
+    amount: 1
   hotbarItems:
   - {fileID: 11400000, guid: 00661ddeecf027449b24bd81460e72a0, type: 2}
   - {fileID: 11400000, guid: 613fae7ac42e8f449a8cdfe03cd0aebe, type: 2}

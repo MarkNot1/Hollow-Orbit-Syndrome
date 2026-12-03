@@ -346,6 +346,70 @@ public sealed class VoxelInventoryTests
         Assert.That(inventory.GetAmount(item), Is.EqualTo(1));
     }
 
+    [UnityTest]
+    public IEnumerator PilotRigRotatesOnRBeforeRightClickPlacement()
+    {
+        yield return new EnterPlayMode();
+        InputSettings previousSettings = InputSystem.settings;
+        bool previousBackground = Application.runInBackground;
+        InputSettings settings = Object.Instantiate(previousSettings);
+        try
+        {
+            settings.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+            settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+            InputSystem.settings = settings;
+            Application.runInBackground = true;
+            VoxelRuntimeData.Capture(AssetDatabase.LoadAssetAtPath<VoxelDataSO>("Assets/_Scripts/World Generation/VoxelData.asset"));
+            var system = NewObject("Pilot rig placement test").AddComponent<StructureSystem>();
+            system.SetStreamingWorld(null);
+            Set(system, "voxelMaterial", AssetDatabase.LoadAssetAtPath<Material>("Assets/_Textures/MainMaterial.mat"));
+            Set(system, "prefabDatabase", AssetDatabase.LoadAssetAtPath<SpecialPrefabDatabaseSO>(
+                "Assets/_Scripts/World Generation/SpecialPrefabDatabase.asset"));
+            Set(system, "framePreviewMaterial", AssetDatabase.LoadAssetAtPath<Material>("Assets/_Textures/FramePreview.mat"));
+            var ship = system.CreateStructure("Pilot rig placement hull", Origin, Quaternion.identity);
+            var frame = FrameBlueprint.Create(true);
+            frame.position = Origin;
+            ship.Restore(frame);
+            for (int z = 2; z <= 3; z++)
+            for (int x = 2; x <= 4; x++) ship.SetVoxel(new Vector3Int(x, 0, z), VoxelType.Ship_Metal);
+            ship.RebuildMeshes();
+            Physics.SyncTransforms();
+
+            var inventory = NewInventory();
+            var item = AssetDatabase.LoadAssetAtPath<ItemSO>(VoxelPaletteEditor.AssetFolder + "/PilotRig/PilotRigItem.asset");
+            inventory.AddItem(item, 1);
+            var input = NewInput();
+            var camera = Get<Camera>(input, "reticleCamera");
+            camera.transform.SetPositionAndRotation(Origin + new Vector3(3.25f, 5, 2.25f) * VoxelMetrics.Size,
+                Quaternion.LookRotation(Vector3.down, Vector3.forward));
+            var placement = input.gameObject.AddComponent<PlayerPlacementController>();
+            Set(placement, "inventory", inventory);
+            Set(placement, "playerInput", input);
+            Set(placement, "structures", system);
+            Assert.That(placement.TryPlaceEquippedVoxel(), Is.False);
+            var keyboard = InputSystem.AddDevice<Keyboard>(); devices.Add(keyboard);
+            var mouse = InputSystem.AddDevice<Mouse>(); devices.Add(mouse);
+            var map = Get<InputActionAsset>(input, "inputActions").FindActionMap("Player");
+            map.Enable();
+            bool placed = false;
+            input.OnPlaceVoxel += () => placed = placement.TryPlaceEquippedVoxel();
+            InputSystem.QueueStateEvent(keyboard, new KeyboardState(Key.R)); InputSystem.Update();
+            Call(placement, "LateUpdate");
+            InputSystem.QueueStateEvent(mouse, new MouseState().WithButton(MouseButton.Right)); InputSystem.Update();
+            Assert.That(placed, Is.True);
+            Assert.That(Quaternion.Angle(ship.Attachments.Single().transform.localRotation, Quaternion.Euler(0, 90, 0)), Is.LessThan(.01f));
+            Assert.That(inventory.GetAmount(item), Is.EqualTo(1));
+            map.Disable();
+        }
+        finally
+        {
+            InputSystem.settings = previousSettings;
+            Application.runInBackground = previousBackground;
+            Object.DestroyImmediate(settings);
+        }
+        yield return new ExitPlayMode();
+    }
+
     [Test]
     public void DestructionUsesTheSameFifteenUnitReachAndRejectsStaleHits()
     {
@@ -374,7 +438,8 @@ public sealed class VoxelInventoryTests
             Inventory inventory = preview.GetRootGameObjects().SelectMany(go => go.GetComponentsInChildren<Inventory>(true)).Single();
             Assert.That(inventory.Items.Take(5).Select(e => e.Item.itemName), Is.EqualTo(new[] { "Dark Ship Metal", "Infected Growth", "Ship Metal", "Metal", "Circuit" }));
             ItemSO[] palette = inventory.Items.Select(e => e.Item).Where(item => item.placementKind != ItemPlacementKind.None).ToArray();
-            Assert.That(palette.Length, Is.EqualTo(9));
+            Assert.That(palette.Length, Is.EqualTo(10));
+            Assert.That(palette.Single(item => item.itemName == "Pilot Rig").specialPrefabId, Is.EqualTo("PilotRig"));
             foreach (ItemSO item in palette)
             {
                 Assert.That(item.unlimited, Is.True);

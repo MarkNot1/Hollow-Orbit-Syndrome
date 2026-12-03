@@ -45,11 +45,14 @@ public class SpecialPrefabData
     [SerializeField]
     private Vector3Int sizeInVoxels = Vector3Int.one;
     [SerializeField]
+    private bool shipFloorMounted;
+    [SerializeField]
     private SpecialPrefabInteractionType interactionType = SpecialPrefabInteractionType.Inspect;
 
     public string ItemId => itemId;
     public string DisplayName => string.IsNullOrWhiteSpace(displayName) ? itemId : displayName;
     public GameObject Prefab => prefab;
+    public bool ShipFloorMounted => shipFloorMounted;
     public Vector3Int SizeInVoxels => new Vector3Int(
         Mathf.Max(1, sizeInVoxels.x),
         Mathf.Max(1, sizeInVoxels.y),

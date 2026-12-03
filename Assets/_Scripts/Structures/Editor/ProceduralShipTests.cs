@@ -99,7 +99,7 @@ public sealed class ProceduralShipTests
             for (int x = 0; x < width; x++) floor.Add(new Vector3Int(x, 0, z));
             for (uint seed = 0; seed < 16; seed++)
             {
-                var deck = plan.Invoke(null, new object[] { floor, Vector3Int.zero, new Vector3Int(width - 1, 0, length - 1), seed });
+                var deck = plan.Invoke(null, new object[] { floor, Vector3Int.zero, new Vector3Int(width - 1, 0, length - 1), seed, 8 });
                 var rooms = (byte[])deck.GetType().GetField("Rooms", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(deck);
                 var reserved = (byte[])deck.GetType().GetField("Reserved", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(deck);
                 int count = rooms.Where(IsRoom).Distinct().Count();
@@ -150,6 +150,26 @@ public sealed class ProceduralShipTests
     private static void AddLink(HashSet<(byte, byte)> links, byte a, byte b)
     {
         if (a != b && IsRoom(a) && IsRoom(b)) links.Add(a < b ? (a, b) : (b, a));
+    }
+
+    [Test]
+    public void UpperDividerRowExactlyCopiesLowerRow()
+    {
+        const int width = 16, length = 36;
+        var floor = new HashSet<Vector3Int>();
+        for (int z = 0; z < length; z++)
+        for (int x = 0; x < width; x++) floor.Add(new Vector3Int(x, 0, z));
+        var type = typeof(StructureSystem).Assembly.GetType("ShipCompartments");
+        var deck = type.GetMethod("Plan", StaticMethod).Invoke(null,
+            new object[] { floor, Vector3Int.zero, new Vector3Int(width - 1, 0, length - 1), 0u, 8 });
+        var ship = new StructureData { hasMasterFrame = true, voxels = floor.Select(p => new StructureVoxelData(p, VoxelType.Ship_Metal)).ToList() };
+        deck.GetType().GetMethod("Write", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(deck, new object[] { ship, floor });
+
+        int upper = FrameBlueprint.Size - 1;
+        var lower = ship.voxels.Where(v => v.position.y == 1).Select(v => v.position + Vector3Int.up * (upper - 1)).ToArray();
+        Assert.That(lower, Is.Not.Empty);
+        Assert.That(ship.voxels.Where(v => v.position.y == upper).Select(v => v.position), Is.EquivalentTo(lower));
+        Assert.That(ship.ConnectedCopy(out _).voxels.Count, Is.EqualTo(ship.voxels.Count));
     }
 
     [Test]
@@ -270,6 +290,10 @@ public sealed class ProceduralShipTests
         Assert.That(Vector2.Distance(new(24, 16), new(starter.transform.position.x, starter.transform.position.z)), Is.LessThan(10f));
 
         StructureData data = starter.Capture();
+        Assert.That(data.frameOrigins, Has.Count.EqualTo(4), "The starter has four attached frames and one Master Frame.");
+        StructureData blueprint = structures.ReadBuiltInShips().Single(ship => ship.id == "builtin.kestrel-starter.v1");
+        Assert.That(data.voxels, Is.EquivalentTo(blueprint.voxels));
+        Assert.That(data.name, Is.EqualTo(blueprint.name));
         int highest = -1;
         foreach (Vector3Int bay in data.frameOrigins.Prepend(Vector3Int.zero))
         for (int x = 0; x < 6; x++)
@@ -287,7 +311,9 @@ public sealed class ProceduralShipTests
         character.enabled = false;
         var body = player.GetComponent<Rigidbody>();
         var movement = player.GetComponent<PlayerMovement>();
-        var (axis, seam, across) = FindDividerEntrance(data.voxels.ToDictionary(v => v.position, v => v.type));
+        var entrances = FindDividerEntrances(data.voxels.ToDictionary(v => v.position, v => v.type)).ToArray();
+        Assert.That(entrances, Has.Length.EqualTo(2), "The three-room starter should have two doorways.");
+        var (axis, seam, across) = entrances[0];
         Vector3 localStart = new(0, 2.5f, 0);
         localStart[axis] = seam - 1.5f;
         localStart[2 - axis] = across;
@@ -369,11 +395,12 @@ public sealed class ProceduralShipTests
         var dividers = ReadDividerCells(cells, frames);
         Assert.That(dividers, Is.Not.Empty);
         Assert.That(dividers.All(v => v.Key.y > 0 && v.Key.y < size && v.Value == VoxelType.Dark_Ship_Metal), Is.True);
-        FindDividerEntrance(cells);
-        foreach (var divider in dividers.Where(v => v.Key.y == 1))
+        Assert.That(FindDividerEntrances(cells), Is.Not.Empty);
+        foreach (var divider in dividers.Where(v => v.Key.y == 1 || v.Key.y == size - 1))
         {
-            Vector3Int beam = divider.Key + Vector3Int.up * (size - 2);
-            Assert.That(cells.TryGetValue(beam, out VoxelType metal) && metal == VoxelType.Dark_Ship_Metal, Is.True);
+            Vector3Int mirror = divider.Key;
+            mirror.y = size - mirror.y;
+            Assert.That(cells.TryGetValue(mirror, out VoxelType metal) && metal == VoxelType.Dark_Ship_Metal, Is.True);
         }
         foreach (var divider in dividers.Where(v => v.Key.y == 1))
         foreach (Vector3Int tangent in new[] { Vector3Int.right, Vector3Int.forward, Vector3Int.left, Vector3Int.back })
@@ -422,7 +449,7 @@ public sealed class ProceduralShipTests
         throw new InvalidOperationException("No 2x2 frame area was generated.");
     }
 
-    private static (int axis, float seam, float center) FindDividerEntrance(Dictionary<Vector3Int, VoxelType> cells)
+    internal static IEnumerable<(int axis, float seam, float center)> FindDividerEntrances(Dictionary<Vector3Int, VoxelType> cells)
     {
         foreach (Vector3Int wall in cells.Keys)
         {
@@ -445,13 +472,10 @@ public sealed class ProceduralShipTests
                         cells.ContainsKey(floor + Vector3Int.back);
                     for (int y = 1; y <= 4 && open; y++)
                         open = !cells.ContainsKey(floor + Vector3Int.up * y);
-                    if (open && d == seam)
-                        open = cells.TryGetValue(floor + Vector3Int.up * 5, out VoxelType beam) && beam == VoxelType.Dark_Ship_Metal;
                 }
-                if (open) return (axis, seam - .5f, start + .5f);
+                if (open) yield return (axis, seam - .5f, start + .5f);
             }
         }
-        throw new InvalidOperationException("The ship has no walkable doorway.");
     }
 
     private static bool HasDoorPost(Dictionary<Vector3Int, VoxelType> cells, Vector3Int post)

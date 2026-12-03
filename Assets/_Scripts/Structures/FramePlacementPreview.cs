@@ -5,6 +5,7 @@ using UnityEngine.Rendering;
 internal sealed class FramePlacementPreview : System.IDisposable
 {
     private readonly GameObject root;
+    private readonly MeshFilter filter;
     private readonly Mesh mesh;
     private readonly Material material;
     private StructureData blueprint;
@@ -14,7 +15,8 @@ internal sealed class FramePlacementPreview : System.IDisposable
         root = new GameObject("Frame placement preview") { layer = 2 };
         mesh = new Mesh { name = "Frame preview", indexFormat = IndexFormat.UInt32 };
         material = new Material(source);
-        root.AddComponent<MeshFilter>().sharedMesh = mesh;
+        filter = root.AddComponent<MeshFilter>();
+        filter.sharedMesh = mesh;
         MeshRenderer renderer = root.AddComponent<MeshRenderer>();
         renderer.sharedMaterial = material;
         renderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -56,6 +58,12 @@ internal sealed class FramePlacementPreview : System.IDisposable
             }
             mesh.RecalculateBounds();
         }
+        Show(mesh, placement);
+    }
+
+    public void Show(Mesh source, BlueprintPlacement placement)
+    {
+        if (filter.sharedMesh != source) filter.sharedMesh = source;
         material.color = placement.canPlace ? new Color(0.2f, 1f, 0.55f, 0.4f) : new Color(1f, 0.15f, 0.1f, 0.4f);
         root.transform.SetPositionAndRotation(placement.position + placement.rotation * placement.pivot, placement.rotation);
         root.SetActive(true);

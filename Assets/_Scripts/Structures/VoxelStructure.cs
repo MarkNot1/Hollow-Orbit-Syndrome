@@ -144,11 +144,60 @@ public sealed class VoxelStructure : MonoBehaviour
             Vector3.one * (VoxelMetrics.Size * 0.5f - 0.005f), this);
     }
 
-    public bool TryPlacePrefab(RaycastHit hit, string prefabId)
+    internal bool TryGetFloorEquipmentPlacement(RaycastHit hit, SpecialPrefabData prefab, int turns, out BlueprintPlacement placement)
     {
+        placement = default;
+        if (!HasMasterFrame || !TryGetHitCell(hit, out var surface, out var normal) || normal != Vector3Int.up) return false;
+
+        Vector3Int size = prefab.SizeInVoxels;
+        Vector3 half = (Vector3)size * (VoxelMetrics.Size * .5f);
+        if ((turns & 1) != 0) (size.x, size.z) = (size.z, size.x);
+        Vector3 aim = transform.InverseTransformPoint(hit.point) / VoxelMetrics.Size;
+        var anchor = new Vector3Int(Mathf.FloorToInt(aim.x + 1f - size.x * .5f), surface.y,
+            Mathf.FloorToInt(aim.z + 1f - size.z * .5f));
+        Vector3 position = transform.TransformPoint(((Vector3)anchor + new Vector3((size.x - 1) * .5f, .5f,
+            (size.z - 1) * .5f)) * VoxelMetrics.Size);
+        Quaternion rotation = transform.rotation * Quaternion.Euler(0, 90 * (turns & 3), 0);
+        bool clear = FitsEquipmentFloor(anchor, size);
+        if (clear)
+        {
+            Physics.SyncTransforms();
+            clear = StructureSystem.IsSpaceFree(position + transform.up * half.y, rotation, half - Vector3.one * .005f);
+        }
+        placement = new BlueprintPlacement { structure = this, offset = anchor, position = position,
+            rotation = rotation, canPlace = clear };
+        return true;
+    }
+
+    private bool FitsEquipmentFloor(Vector3Int anchor, Vector3Int size)
+    {
+        for (int z = 0; z < size.z; z++)
+        for (int x = 0; x < size.x; x++)
+        {
+            Vector3Int floor = anchor + new Vector3Int(x, 0, z);
+            if (!VoxelRuntimeData.IsSolid(GetVoxel(floor))) return false;
+            for (int y = 1; y <= size.y; y++)
+                if (GetVoxel(floor + Vector3Int.up * y) != VoxelType.Air) return false;
+        }
+        return true;
+    }
+
+    public bool TryPlacePrefab(RaycastHit hit, string prefabId, int quarterTurns = 0)
+    {
+        if (prefabDatabase == null || !prefabDatabase.TryGetPrefab(prefabId, out SpecialPrefabData prefab) ||
+            prefab.Prefab == null) return false;
+        if (prefab.ShipFloorMounted)
+        {
+            RebuildMeshes();
+            if (!TryGetFloorEquipmentPlacement(hit, prefab, quarterTurns, out var placement) || !placement.canPlace)
+                return false;
+            var equipment = SpecialVoxelManager.CreateInstance(prefab, transform, placement.offset, Vector3Int.up);
+            equipment.transform.SetPositionAndRotation(placement.position, placement.rotation);
+            AttachPrefab(equipment, prefab, placement.offset, Vector3Int.up);
+            return true;
+        }
         Physics.SyncTransforms();
-        if (!TryGetHitCell(hit, out var surface, out var normal) || !CanOccupy(surface + normal) ||
-            prefabDatabase == null || !prefabDatabase.TryGetPrefab(prefabId, out SpecialPrefabData prefab)) return false;
+        if (!TryGetHitCell(hit, out var surface, out var normal) || !CanOccupy(surface + normal)) return false;
         foreach (StructureAttachment existing in attachments)
             if (existing.Data.surfaceVoxel == surface && existing.Data.normal == normal) return false;
         RebuildMeshes();
@@ -165,11 +214,16 @@ public sealed class VoxelStructure : MonoBehaviour
             Release(instance);
             return false;
         }
+        AttachPrefab(instance, prefab, surface, normal);
+        return true;
+    }
+
+    private void AttachPrefab(GameObject instance, SpecialPrefabData prefab, Vector3Int surface, Vector3Int normal)
+    {
         StructureAttachment attachment = instance.AddComponent<StructureAttachment>();
         attachment.Data = new StructurePrefabData { id = Guid.NewGuid().ToString("N"),
             prefabId = prefab.ItemId, surfaceVoxel = surface, normal = normal };
         attachments.Add(attachment);
-        return true;
     }
 
     public bool RemoveAttachment(StructureAttachment attachment)

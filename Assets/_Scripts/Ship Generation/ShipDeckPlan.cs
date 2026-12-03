@@ -5,9 +5,13 @@ using UnityEngine;
 internal sealed class ShipDeckPlan
 {
     internal const byte Wall = byte.MaxValue;
+    private const byte LooseBeam = 1, AttachedBeam = 2;
+    private const int BeamHeight = FrameBlueprint.Size - 1;
     internal readonly int Width, Length;
     internal readonly byte[] Rooms, Trial, Staged, Reserved;
     internal readonly bool[] Clear, Interior;
+    internal readonly int[] Queue;
+    internal int RoomCount { get; set; }
     private readonly Vector3Int origin;
 
     internal ShipDeckPlan(HashSet<Vector3Int> occupied, Vector3Int min, Vector3Int max)
@@ -22,6 +26,7 @@ internal sealed class ShipDeckPlan
         Reserved = new byte[area];
         Clear = new bool[area];
         Interior = new bool[area];
+        Queue = new int[area];
         for (int z = 0; z < Length; z++)
         for (int x = 0; x < Width; x++)
         {
@@ -63,38 +68,53 @@ internal sealed class ShipDeckPlan
 
     internal void Write(StructureData ship, HashSet<Vector3Int> occupied)
     {
-        const int beamY = FrameBlueprint.Size - 1;
         for (int z = 0; z < Length; z++)
         for (int x = 0; x < Width; x++)
         {
             int i = At(x, z);
-            if (!HasBeam(i)) continue;
             Vector3Int cell = origin + new Vector3Int(x, 0, z);
-            if (Rooms[i] == Wall)
-                for (int y = 1, height = Reserved[i] == ShipDoorway.Post ? beamY - 1 : 1; y <= height; y++)
-                    AddMetal(ship, occupied, cell + Vector3Int.up * y);
-            AddMetal(ship, occupied, cell + Vector3Int.up * beamY);
+            Vector3Int top = cell + Vector3Int.up * BeamHeight;
+            Staged[i] = occupied.Contains(top) ? AttachedBeam : (byte)0;
+            if (Rooms[i] != Wall) continue;
+            bool post = Reserved[i] == ShipDoorway.Post;
+            if (Staged[i] == 0) Staged[i] = post || occupied.Contains(top - Vector3Int.up) ? AttachedBeam : LooseBeam;
+            for (int y = 1, height = post ? BeamHeight - 1 : 1; y <= height; y++)
+                AddMetal(ship, occupied, cell + Vector3Int.up * y);
+            AddMetal(ship, occupied, top);
         }
-        // A stepped divider can touch diagonally. Join its beam at the roof level.
-        for (int z = 0; z < Length - 1; z++)
-        for (int x = 0; x < Width - 1; x++)
+        SupportDetachedBeams(ship, occupied);
+    }
+
+    private void SupportDetachedBeams(StructureData ship, HashSet<Vector3Int> occupied)
+    {
+        // A post on an existing divider tile supports each isolated beam without changing either row.
+        for (int start = 0; start < Staged.Length; start++)
         {
-            int i = At(x, z);
-            Vector3Int corner = origin + new Vector3Int(x, beamY, z);
-            JoinBeamCorner(ship, occupied, i, corner, 1, Vector3Int.right);
-            JoinBeamCorner(ship, occupied, i + 1, corner + Vector3Int.right, -1, Vector3Int.left);
+            if (Staged[start] != LooseBeam) continue;
+            int count = 0;
+            VisitBeam(start, ref count);
+            bool attached = false;
+            for (int i = 0; i < count; i++)
+            {
+                int p = Queue[i], x = p % Width;
+                if (x > 0) attached |= VisitBeam(p - 1, ref count);
+                if (x + 1 < Width) attached |= VisitBeam(p + 1, ref count);
+                if (p >= Width) attached |= VisitBeam(p - Width, ref count);
+                if (p + Width < Staged.Length) attached |= VisitBeam(p + Width, ref count);
+            }
+            if (attached) continue;
+            Vector3Int cell = origin + new Vector3Int(start % Width, 0, start / Width);
+            for (int y = 2; y < BeamHeight; y++) AddMetal(ship, occupied, cell + Vector3Int.up * y);
         }
     }
 
-    private bool HasBeam(int i) => Rooms[i] == Wall || Reserved[i] == ShipDoorway.Opening;
-
-    private void JoinBeamCorner(StructureData ship, HashSet<Vector3Int> occupied, int i, Vector3Int start, int dx, Vector3Int side)
+    private bool VisitBeam(int i, ref int count)
     {
-        if (!HasBeam(i) && !HasBeam(i + Width + dx)) return;
-        Vector3Int across = start + side, ahead = start + Vector3Int.forward;
-        if (!occupied.Contains(start) || !occupied.Contains(ahead + side) || occupied.Contains(across) || occupied.Contains(ahead)) return;
-        if (Rooms[i + dx] != 0) AddMetal(ship, occupied, across);
-        else if (Rooms[i + Width] != 0) AddMetal(ship, occupied, ahead);
+        if (Staged[i] == AttachedBeam) return true;
+        if (Staged[i] != LooseBeam) return false;
+        Staged[i] = 0;
+        Queue[count++] = i;
+        return false;
     }
 
     private static void AddMetal(StructureData ship, HashSet<Vector3Int> occupied, Vector3Int cell)

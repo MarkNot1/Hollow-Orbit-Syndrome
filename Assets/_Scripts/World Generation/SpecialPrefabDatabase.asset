@@ -17,4 +17,11 @@ MonoBehaviour:
     displayName: Circuit
     prefab: {fileID: 6412820369796514768, guid: 0a9de5ffbd442c2449a985d76f866ae2, type: 3}
     sizeInVoxels: {x: 1, y: 1, z: 1}
+    shipFloorMounted: 0
+    interactionType: 1
+  - itemId: PilotRig
+    displayName: Pilot Rig
+    prefab: {fileID: 7683374559419183238, guid: 762c8094828622b44ab6664c6c3a79f5, type: 3}
+    sizeInVoxels: {x: 2, y: 3, z: 3}
+    shipFloorMounted: 1
     interactionType: 1
