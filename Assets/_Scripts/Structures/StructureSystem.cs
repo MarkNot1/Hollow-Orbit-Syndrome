@@ -51,6 +51,7 @@ public sealed partial class StructureSystem : MonoBehaviour
         GetComponentsInChildren(false, loaded);
         foreach (VoxelStructure ship in loaded)
         {
+            if (ship.TryGetComponent(out ShipFlight flight) && flight.IsPiloted) continue;
             if (world.IsAreaRendered(ship.WorldBounds())) continue;
             try
             {
@@ -224,11 +225,10 @@ public sealed partial class StructureSystem : MonoBehaviour
     {
         var ship = hit.collider != null ? hit.collider.GetComponent<StructureChunk>()?.Structure : null;
         if (framePreviewMaterial == null || ship == null || equipment?.Prefab == null ||
-            !equipment.Prefab.TryGetComponent(out MeshFilter filter) || filter.sharedMesh == null ||
             !ship.TryGetFloorEquipmentPlacement(hit, equipment, turns, out var placement))
         { HideBlueprintPreview(); return; }
         preview ??= new FramePlacementPreview(framePreviewMaterial);
-        preview.Show(filter.sharedMesh, placement);
+        preview.Show(equipment.Prefab, placement);
     }
 
     public void HideBlueprintPreview() => preview?.Hide();

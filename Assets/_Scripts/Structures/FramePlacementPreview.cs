@@ -5,17 +5,17 @@ using UnityEngine.Rendering;
 internal sealed class FramePlacementPreview : System.IDisposable
 {
     private readonly GameObject root;
-    private readonly MeshFilter filter;
     private readonly Mesh mesh;
     private readonly Material material;
     private StructureData blueprint;
+    private GameObject equipment;
 
     public FramePlacementPreview(Material source)
     {
         root = new GameObject("Frame placement preview") { layer = 2 };
         mesh = new Mesh { name = "Frame preview", indexFormat = IndexFormat.UInt32 };
         material = new Material(source);
-        filter = root.AddComponent<MeshFilter>();
+        var filter = root.AddComponent<MeshFilter>();
         filter.sharedMesh = mesh;
         MeshRenderer renderer = root.AddComponent<MeshRenderer>();
         renderer.sharedMaterial = material;
@@ -28,6 +28,7 @@ internal sealed class FramePlacementPreview : System.IDisposable
         if (blueprint != data)
         {
             blueprint = data;
+            equipment = null;
             HashSet<Vector3Int> cells = new();
             foreach (var voxel in data.voxels) cells.Add(voxel.position);
             MeshData geometry = new(false);
@@ -47,23 +48,45 @@ internal sealed class FramePlacementPreview : System.IDisposable
                 {
                     prefabs.TryGetPrefab(record.prefabId, out SpecialPrefabData prefab);
                     Matrix4x4 local = Matrix4x4.TRS(record.position - placement.pivot, record.rotation, record.scale);
-                    foreach (MeshFilter filter in prefab.Prefab.GetComponentsInChildren<MeshFilter>())
-                        if (filter.sharedMesh != null)
-                            for (int submesh = 0; submesh < filter.sharedMesh.subMeshCount; submesh++)
-                                pieces.Add(new CombineInstance { mesh = filter.sharedMesh, subMeshIndex = submesh,
-                                    transform = local * prefab.Prefab.transform.worldToLocalMatrix * filter.transform.localToWorldMatrix });
+                    AddPrefabMeshes(pieces, prefab.Prefab, local);
                 }
                 mesh.CombineMeshes(pieces.ToArray());
                 VoxelStructure.Release(hull);
             }
             mesh.RecalculateBounds();
         }
-        Show(mesh, placement);
+        Show(placement);
     }
 
-    public void Show(Mesh source, BlueprintPlacement placement)
+    public void Show(GameObject source, BlueprintPlacement placement)
     {
-        if (filter.sharedMesh != source) filter.sharedMesh = source;
+        if (equipment != source)
+        {
+            equipment = source;
+            blueprint = null;
+            var pieces = new List<CombineInstance>();
+            AddPrefabMeshes(pieces, source, Matrix4x4.identity);
+            mesh.Clear();
+            if (pieces.Count != 0) mesh.CombineMeshes(pieces.ToArray());
+        }
+        Show(placement);
+    }
+
+    private static void AddPrefabMeshes(List<CombineInstance> pieces, GameObject prefab, Matrix4x4 local)
+    {
+        Matrix4x4 toPrefab = prefab.transform.worldToLocalMatrix;
+        foreach (MeshFilter child in prefab.GetComponentsInChildren<MeshFilter>())
+        {
+            Mesh source = child.sharedMesh;
+            if (source == null) continue;
+            Matrix4x4 transform = local * toPrefab * child.transform.localToWorldMatrix;
+            for (int submesh = 0; submesh < source.subMeshCount; submesh++)
+                pieces.Add(new CombineInstance { mesh = source, subMeshIndex = submesh, transform = transform });
+        }
+    }
+
+    private void Show(BlueprintPlacement placement)
+    {
         material.color = placement.canPlace ? new Color(0.2f, 1f, 0.55f, 0.4f) : new Color(1f, 0.15f, 0.1f, 0.4f);
         root.transform.SetPositionAndRotation(placement.position + placement.rotation * placement.pivot, placement.rotation);
         root.SetActive(true);

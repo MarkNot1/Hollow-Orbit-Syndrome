@@ -33,6 +33,11 @@ public class PlayerMovement : MonoBehaviour
     /// <summary>Set during the last physics step if a solid contact supports the player from below.</summary>
     private bool physicsGroundedLatch;
     private static readonly RaycastHit[] GroundHits = new RaycastHit[12];
+    internal VoxelStructure Deck { get; private set; }
+    private Vector3 deckUp, deckVelocity;
+    private float deckProbeRange;
+    private bool jumpingFromDeck;
+    private float ProbeSkin => Mathf.Max(.01f, groundProbeSkin);
 
     private void Awake()
     {
@@ -46,6 +51,8 @@ public class PlayerMovement : MonoBehaviour
         }
 
         selfCollider = GetComponent<Collider>();
+        float jumpRise = jumpHeight * jumpHeight / (2f * Mathf.Max(.01f, -gravityValue));
+        deckProbeRange = Mathf.Max(FrameBlueprint.Size * VoxelMetrics.Size, jumpRise + groundSnapDistance);
         if (selfCollider != null)
         {
             glideMaterial = new PhysicsMaterial("PlayerGlide")
@@ -60,6 +67,16 @@ public class PlayerMovement : MonoBehaviour
         }
     }
 
+    private void OnEnable()
+    {
+        if (rb != null && selfCollider != null) ShipContactResponse.SetPlayer(rb, selfCollider, true);
+    }
+
+    private void OnDisable()
+    {
+        if (rb != null && selfCollider != null) ShipContactResponse.SetPlayer(rb, selfCollider, false);
+    }
+
     /// <summary>
     /// Call from <see cref="FixedUpdate"/> before jump/gravity so <see cref="IsGrounded"/> matches this physics step.
     /// Any non-trigger collider below the feet counts as ground (full layer mask).
@@ -68,7 +85,73 @@ public class PlayerMovement : MonoBehaviour
     {
         bool fromPhysics = physicsGroundedLatch;
         physicsGroundedLatch = false;
+        VoxelStructure previous = Deck;
+        if (RefreshDeckGroundState(previous)) return;
+        if (Deck != null) SetDeck(null);
+        foreach (VoxelStructure ship in VoxelStructure.LoadedStructures)
+            if (ship != previous && RefreshDeckGroundState(ship)) return;
         IsGrounded = ComputeGrounded() || fromPhysics;
+    }
+
+    private bool RefreshDeckGroundState(VoxelStructure ship)
+    {
+        if (ship == null || !ship.isActiveAndEnabled || !ship.HasMasterFrame || rb == null) return false;
+        Vector3 position = rb.position;
+        Quaternion rotation = ship.PhysicsRotation;
+        Quaternion toLocal = Quaternion.Inverse(rotation);
+        Vector3 origin = ship.PhysicsPosition;
+        Vector3 local = toLocal * (position - origin);
+        Bounds bounds = ship.LocalBounds;
+        Vector3 min = bounds.min, max = bounds.max;
+        if (local.x < min.x || local.x > max.x || local.z < min.z || local.z > max.z ||
+            local.y < min.y || local.y > max.y + deckProbeRange + FrameBlueprint.Size * VoxelMetrics.Size) return false;
+
+        bool hasFloor = FindDeckFloor(ship, new Pose(position, rb.rotation), out float distance, out Vector3 feet, deckProbeRange);
+        // A missing floor voxel inside a bay is airborne space on the ship.
+        if (!hasFloor)
+        {
+            Vector3Int footCell = Vector3Int.RoundToInt(toLocal * (feet - origin) / VoxelMetrics.Size);
+            Vector3Int bodyCell = Vector3Int.RoundToInt(local / VoxelMetrics.Size);
+            if (!ship.ContainsFrameCell(footCell) && !ship.ContainsFrameCell(bodyCell)) return false;
+        }
+
+        if (Deck != ship) SetDeck(ship);
+        deckUp = rotation * Vector3.up;
+        deckVelocity = ship.DeckVelocityAt(position);
+        float relativeVertical = Vector3.Dot(rb.linearVelocity - deckVelocity, deckUp);
+        jumpingFromDeck &= relativeVertical > 0f;
+        IsGrounded = hasFloor && !jumpingFromDeck && distance <= ProbeSkin + 2f * Physics.defaultContactOffset;
+        playerVelocity.y = IsGrounded ? 0f : relativeVertical;
+        return true;
+    }
+
+    internal void SetDeck(VoxelStructure ship)
+    {
+        Deck = ship;
+        playerVelocity = Vector3.zero;
+        jumpingFromDeck = false;
+        physicsGroundedLatch = false;
+    }
+
+    internal bool FindDeckFloor(VoxelStructure ship, Pose pose, out float distance, out Vector3 feet, float range = .6f)
+    {
+        distance = range;
+        feet = pose.position;
+        if (selfCollider is not CapsuleCollider capsule) return false;
+        Vector3 scale = transform.lossyScale;
+        Vector3 up = ship.PhysicsRotation * Vector3.up;
+        feet += pose.rotation * Vector3.Scale(capsule.center, scale) - up * (capsule.height * Mathf.Abs(scale.y) * .5f);
+        Vector3 origin = feet + up * ProbeSkin;
+        int count = Physics.RaycastNonAlloc(origin, -up, GroundHits, distance, ~0, QueryTriggerInteraction.Ignore);
+        Collider floor = null;
+        for (int i = 0; i < count; i++)
+        {
+            RaycastHit hit = GroundHits[i];
+            if (hit.collider == selfCollider || hit.distance >= distance || Vector3.Dot(hit.normal, up) < .5f) continue;
+            floor = hit.collider;
+            distance = hit.distance;
+        }
+        return floor != null && floor.transform.IsChildOf(ship.transform);
     }
 
     private void OnCollisionStay(Collision collision)
@@ -142,7 +225,9 @@ public class PlayerMovement : MonoBehaviour
         float speed = runningInput ? playerRunSpeed : playerSpeed;
         Vector3 horizontalVelocity = movementDirection * speed;
 
-        rb.linearVelocity = new Vector3(horizontalVelocity.x, playerVelocity.y, horizontalVelocity.z);
+        rb.linearVelocity = Deck != null
+            ? deckVelocity + Vector3.ProjectOnPlane(horizontalVelocity, deckUp) + deckUp * playerVelocity.y
+            : new Vector3(horizontalVelocity.x, playerVelocity.y, horizontalVelocity.z);
     }
 
     public void HandleGravity(bool isJumping)
@@ -150,7 +235,14 @@ public class PlayerMovement : MonoBehaviour
         if (rb == null) return;
 
         if (isJumping && IsGrounded)
+        {
             AddJumpForce();
+            if (Deck != null)
+            {
+                jumpingFromDeck = true;
+                IsGrounded = false;
+            }
+        }
 
         // When supported, do not apply gravity — a tiny downward vy each frame was fighting the solver and caused hover / slow settle.
         if (IsGrounded && playerVelocity.y <= 0f)
@@ -159,7 +251,9 @@ public class PlayerMovement : MonoBehaviour
             ApplyGravityForce();
 
         Vector3 vel = rb.linearVelocity;
-        rb.linearVelocity = new Vector3(vel.x, playerVelocity.y, vel.z);
+        rb.linearVelocity = Deck != null
+            ? deckVelocity + Vector3.ProjectOnPlane(vel - deckVelocity, deckUp) + deckUp * playerVelocity.y
+            : new Vector3(vel.x, playerVelocity.y, vel.z);
     }
 
     private void AddJumpForce()
@@ -169,7 +263,7 @@ public class PlayerMovement : MonoBehaviour
 
     private void ApplyGravityForce()
     {
-        playerVelocity.y += gravityValue * Time.deltaTime;
+        playerVelocity.y += gravityValue * Time.fixedDeltaTime;
         playerVelocity.y = Mathf.Clamp(playerVelocity.y, gravityValue, 10);
     }
 

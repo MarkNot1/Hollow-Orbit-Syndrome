@@ -10,6 +10,7 @@ public sealed class StructureChunk : MonoBehaviour
     public VoxelStructure Structure { get; private set; }
     public Vector3Int Origin { get; private set; }
     private Mesh mesh;
+    internal Bounds LocalBounds => mesh.bounds;
 
     internal void Initialize(VoxelStructure structure, Vector3Int origin, Material material)
     {

@@ -54,7 +54,7 @@ public class Character : MonoBehaviour
     {
         playerMovement.RefreshGroundState();
 
-        if (fly)
+        if (fly && playerMovement.Deck == null)
         {
             playerMovement.Fly(playerInput.MovementInput, playerInput.IsJumping, playerInput.RunningPressed);
         }

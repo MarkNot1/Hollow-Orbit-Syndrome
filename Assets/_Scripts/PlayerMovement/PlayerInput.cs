@@ -177,10 +177,7 @@ public class PlayerInput : MonoBehaviour
             MovementInput = Vector3.zero;
         }
 
-        if (_lookAction != null)
-            MousePosition = _lookAction.ReadValue<Vector2>();
-        else
-            MousePosition = Vector2.zero;
+        MousePosition = ReadLook();
 
         if (_jumpAction != null)
             IsJumping = _jumpAction.IsPressed();
@@ -218,6 +215,25 @@ public class PlayerInput : MonoBehaviour
 
     public bool IsCircuitDetailsPressed()
         => _circuitDetailsAction != null && _circuitDetailsAction.IsPressed();
+
+    internal Vector2 ReadLook() => _lookAction?.ReadValue<Vector2>() ?? Vector2.zero;
+
+    internal (Vector3 turn, float throttle) ReadShipControls()
+    {
+        Vector2 move = _moveAction?.ReadValue<Vector2>() ?? Vector2.zero;
+        int pitch = _sprintAction?.IsPressed() == true ? -1 : 0;
+        int roll = 0;
+        if (Keyboard.current is { } keys)
+        {
+            if (_moveAction?.activeControl?.device is Keyboard)
+                move = new Vector2(Axis(keys.dKey.isPressed, keys.aKey.isPressed), Axis(keys.wKey.isPressed, keys.sKey.isPressed));
+            pitch += Axis(keys.upArrowKey.isPressed, keys.downArrowKey.isPressed);
+            roll = Axis(keys.leftArrowKey.isPressed, keys.rightArrowKey.isPressed);
+        }
+        return (new Vector3(-Mathf.Clamp(pitch, -1, 1), move.x, roll), move.y);
+    }
+
+    private static int Axis(bool positive, bool negative) => (positive ? 1 : 0) - (negative ? 1 : 0);
 
     public bool TryGetReticleTarget<T>(out T target) where T : class
     {

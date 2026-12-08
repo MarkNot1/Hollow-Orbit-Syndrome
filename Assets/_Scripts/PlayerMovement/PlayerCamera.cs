@@ -18,10 +18,15 @@ public class PlayerCamera : MonoBehaviour
     [SerializeField] private bool lockCursorOnWorldClick = true;
 
     private Rigidbody playerBodyRb;
+    private PlayerMovement movement;
+    private VoxelStructure lookDeck;
+    private Quaternion deckLookOffset = Quaternion.identity;
     private Vector2 targetAngles, lookAngles, lookVelocity;
     private Vector2 lastProjection;
     private float nearPlaneRadius, nearClipLimit;
-    private bool CanLook => playerInput != null && !playerInput.IsGameplayInputBlocked &&
+    private bool pilotLook;
+    private VoxelStructure Deck => movement != null && movement.Deck != null ? movement.Deck : null;
+    private bool CanLook => playerInput != null && (pilotLook || !playerInput.IsGameplayInputBlocked) &&
                             Cursor.lockState == CursorLockMode.Locked;
 
     private void Awake()
@@ -29,6 +34,7 @@ public class PlayerCamera : MonoBehaviour
         playerInput = GetComponentInParent<PlayerInput>();
         if (playerBody == null) return;
         playerBodyRb = playerBody.GetComponent<Rigidbody>();
+        movement = playerBody.GetComponent<PlayerMovement>();
         if (!playerBody.TryGetComponent(out CapsuleCollider capsule) || capsule.direction != 1) return;
 
         Vector3 scale = playerBody.lossyScale;
@@ -72,7 +78,7 @@ public class PlayerCamera : MonoBehaviour
 
     private void Update()
     {
-        if (playerInput == null || playerInput.IsGameplayInputBlocked || !lockCursorOnWorldClick ||
+        if (playerInput == null || (!pilotLook && playerInput.IsGameplayInputBlocked) || !lockCursorOnWorldClick ||
             Cursor.lockState == CursorLockMode.Locked || Mouse.current == null) return;
         if (!Mouse.current.leftButton.wasPressedThisFrame && !Mouse.current.rightButton.wasPressedThisFrame) return;
         if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()) return;
@@ -81,8 +87,16 @@ public class PlayerCamera : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (!CanLook) { ResetLook(); return; }
-        UpdateLook(playerInput.MousePosition, Time.unscaledDeltaTime);
+        if (!pilotLook) ChangeDeck();
+        bool canLook = CanLook;
+        if (!canLook)
+        {
+            if (pilotLook || (lookDeck == null && deckLookOffset == Quaternion.identity)) { ResetLook(); return; }
+            targetAngles = lookAngles;
+            lookVelocity = Vector2.zero;
+        }
+        Vector2 mouse = canLook ? (pilotLook ? playerInput.ReadLook() : playerInput.MousePosition) : Vector2.zero;
+        UpdateLook(mouse, Time.unscaledDeltaTime);
     }
 
     private void UpdateLook(Vector2 mouseDelta, float deltaTime)
@@ -90,7 +104,8 @@ public class PlayerCamera : MonoBehaviour
         if (deltaTime <= 0f) return;
         // Pointer delta already measures this frame's movement; only damping uses time.
         targetAngles.x = Mathf.Clamp(targetAngles.x - mouseDelta.y * sensitivity, -90f, 90f);
-        targetAngles.y = Mathf.Repeat(targetAngles.y + mouseDelta.x * sensitivity, 360f);
+        float yaw = targetAngles.y + mouseDelta.x * sensitivity;
+        targetAngles.y = pilotLook ? Mathf.Clamp(yaw, -90f, 90f) : Mathf.Repeat(yaw, 360f);
         if (lookSmoothTime <= 0f)
         {
             lookAngles = targetAngles;
@@ -100,26 +115,74 @@ public class PlayerCamera : MonoBehaviour
         {
             lookAngles.x = Mathf.SmoothDamp(lookAngles.x, targetAngles.x, ref lookVelocity.x,
                 lookSmoothTime, Mathf.Infinity, deltaTime);
-            lookAngles.y = Mathf.Repeat(Mathf.SmoothDampAngle(lookAngles.y, targetAngles.y, ref lookVelocity.y,
-                lookSmoothTime, Mathf.Infinity, deltaTime), 360f);
+            lookAngles.y = pilotLook
+                ? Mathf.SmoothDamp(lookAngles.y, targetAngles.y, ref lookVelocity.y, lookSmoothTime, Mathf.Infinity, deltaTime)
+                : Mathf.Repeat(Mathf.SmoothDampAngle(lookAngles.y, targetAngles.y, ref lookVelocity.y,
+                    lookSmoothTime, Mathf.Infinity, deltaTime), 360f);
         }
         // World rotation keeps rendered look independent of the body's physics ticks.
-        transform.rotation = Quaternion.Euler(lookAngles.x, lookAngles.y, 0f);
+        Quaternion rotation = Quaternion.Euler(lookAngles.x, lookAngles.y, 0f);
+        if (pilotLook) transform.localRotation = rotation;
+        else
+        {
+            Quaternion frame = lookDeck != null ? lookDeck.transform.rotation : Quaternion.identity;
+            deckLookOffset = Quaternion.RotateTowards(deckLookOffset, Quaternion.identity, 720f * deltaTime);
+            transform.rotation = frame * rotation * deckLookOffset;
+        }
     }
 
     private void FixedUpdate()
     {
-        if (!CanLook) return;
+        if (pilotLook) return;
+        ChangeDeck();
+        if (!CanLook && lookDeck == null && deckLookOffset == Quaternion.identity) return;
         Quaternion rotation = Quaternion.Euler(0f, lookAngles.y, 0f);
+        if (lookDeck != null) rotation = lookDeck.PhysicsRotation * rotation;
         if (playerBodyRb != null) playerBodyRb.MoveRotation(rotation);
         else if (playerBody != null) playerBody.rotation = rotation;
     }
 
+    private void ChangeDeck()
+    {
+        VoxelStructure deck = Deck;
+        if (ReferenceEquals(lookDeck, deck)) return;
+        lookDeck = deck;
+        Quaternion frame = deck != null ? deck.transform.rotation : Quaternion.identity;
+        Quaternion toLocal = Quaternion.Inverse(frame);
+        Vector3 heading = toLocal * playerBody.forward;
+        if (heading.x * heading.x + heading.z * heading.z < .0001f)
+            heading = Vector3.Cross(toLocal * playerBody.right, Vector3.up);
+        lookAngles.y = Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg;
+        targetAngles = lookAngles;
+        lookVelocity = Vector2.zero;
+        Quaternion target = frame * Quaternion.Euler(lookAngles.x, lookAngles.y, 0f);
+        deckLookOffset = Quaternion.Inverse(target) * transform.rotation;
+    }
+
     private void ResetLook()
     {
-        Vector3 angles = transform.eulerAngles;
-        targetAngles = lookAngles = new Vector2(Mathf.DeltaAngle(0f, angles.x), angles.y);
+        if (!pilotLook)
+        {
+            lookDeck = Deck;
+            deckLookOffset = Quaternion.identity;
+            Quaternion rotation = lookDeck != null
+                ? Quaternion.Inverse(lookDeck.transform.rotation) * transform.rotation : transform.rotation;
+            Vector3 angles = rotation.eulerAngles;
+            lookAngles = new Vector2(Mathf.DeltaAngle(0f, angles.x), angles.y);
+        }
+        targetAngles = lookAngles;
         lookVelocity = Vector2.zero;
+    }
+
+    internal void SetPilotLook(bool enabled)
+    {
+        pilotLook = enabled;
+        if (enabled)
+        {
+            transform.localRotation = Quaternion.identity;
+            lookAngles = Vector2.zero;
+        }
+        CaptureCursorForGameplay();
     }
 
     public void CaptureCursorForGameplay()

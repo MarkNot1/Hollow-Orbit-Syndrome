@@ -5,6 +5,7 @@ using UnityEngine;
 
 public sealed class VoxelStructure : MonoBehaviour
 {
+    internal static readonly List<VoxelStructure> LoadedStructures = new();
     internal static readonly Vector3Int[] FaceNormals =
         { Vector3Int.left, Vector3Int.right, Vector3Int.down, Vector3Int.up, Vector3Int.back, Vector3Int.forward };
     internal static readonly Direction[] FaceDirections =
@@ -16,10 +17,50 @@ public sealed class VoxelStructure : MonoBehaviour
     private List<Vector3Int> frameOrigins;
     private Material material;
     private SpecialPrefabDatabaseSO prefabDatabase;
+    private Bounds localBounds;
+    private bool boundsDirty = true;
     public string Id { get; private set; } = Guid.NewGuid().ToString("N");
     public bool HasMasterFrame { get; private set; }
     public int VoxelCount => chunks.Values.Sum(chunk => chunk.Voxels.Count);
     public IReadOnlyList<StructureAttachment> Attachments => attachments;
+    internal event Action<StructureChunk> ChunkChanged;
+    internal Rigidbody FlightBody { get; set; }
+    internal Quaternion PhysicsRotation => FlightBody != null ? FlightBody.rotation : transform.rotation;
+    internal Vector3 PhysicsPosition => FlightBody != null ? FlightBody.position : transform.position;
+    internal Vector3 DeckVelocityAt(Vector3 position) =>
+        FlightBody != null && !FlightBody.isKinematic ? FlightBody.GetPointVelocity(position) : Vector3.zero;
+
+    private void OnEnable() => LoadedStructures.Add(this);
+    private void OnDisable() => LoadedStructures.Remove(this);
+
+    internal Bounds LocalBounds
+    {
+        get
+        {
+            if (!boundsDirty) return localBounds;
+            bool first = !HasMasterFrame;
+            localBounds = HasMasterFrame ? FrameBounds(Vector3Int.zero) : default;
+            if (frameOrigins != null)
+                foreach (Vector3Int origin in frameOrigins) localBounds.Encapsulate(FrameBounds(origin));
+            foreach (StructureChunk chunk in chunks.Values)
+            {
+                Bounds bounds = chunk.LocalBounds;
+                bounds.center += (Vector3)chunk.Origin * VoxelMetrics.Size;
+                if (first) localBounds = bounds;
+                else localBounds.Encapsulate(bounds);
+                first = false;
+            }
+            boundsDirty = false;
+            return localBounds;
+        }
+    }
+
+    private static Bounds FrameBounds(Vector3Int origin)
+    {
+        float size = FrameBlueprint.Size * VoxelMetrics.Size;
+        return new Bounds((Vector3)origin * VoxelMetrics.Size + Vector3.one * ((size - VoxelMetrics.Size) * .5f),
+            Vector3.one * size);
+    }
 
     public void Configure(Material voxelMaterial, SpecialPrefabDatabaseSO prefabs)
     {
@@ -65,7 +106,22 @@ public sealed class VoxelStructure : MonoBehaviour
 
     public bool IsProtectedVoxel(Vector3Int position) => HasMasterFrame && FrameBlueprint.ContainsEdge(position);
 
-    internal void ProtectMasterFrame() => HasMasterFrame = true;
+    internal void ProtectMasterFrame()
+    {
+        HasMasterFrame = true;
+        boundsDirty = true;
+    }
+
+    internal bool ContainsFrameCell(Vector3Int cell)
+    {
+        if (HasMasterFrame && (uint)cell.y < FrameBlueprint.Size &&
+            ShipFrameMerger.Contains(Vector3Int.zero, cell.x, cell.z)) return true;
+        if (frameOrigins != null)
+            foreach (Vector3Int origin in frameOrigins)
+                if ((uint)(cell.y - origin.y) < FrameBlueprint.Size &&
+                    ShipFrameMerger.Contains(origin, cell.x, cell.z)) return true;
+        return false;
+    }
 
     internal bool HasFrameSpace(Vector3Int offset)
     {
@@ -80,6 +136,7 @@ public sealed class VoxelStructure : MonoBehaviour
     internal void AttachFrame(Vector3Int offset)
     {
         (frameOrigins ??= new()).Add(offset);
+        boundsDirty = true;
         ShipFrameMerger.Trim(this, frameOrigins, offset);
     }
 
@@ -93,6 +150,7 @@ public sealed class VoxelStructure : MonoBehaviour
             foreach (Vector3Int edge in FrameBlueprint.EdgeCells)
                 if (GetVoxel(origin + edge) != VoxelType.Air) return;
             frameOrigins.RemoveAt(i);
+            boundsDirty = true;
             return;
         }
     }
@@ -296,8 +354,10 @@ public sealed class VoxelStructure : MonoBehaviour
 
     public void RebuildMeshes()
     {
+        if (dirtyChunks.Count == 0) return;
         foreach (StructureChunk chunk in dirtyChunks)
         {
+            ChunkChanged?.Invoke(chunk);
             if (chunk.Voxels.Count == 0)
             {
                 chunks.Remove(chunk.Origin);
@@ -307,6 +367,7 @@ public sealed class VoxelStructure : MonoBehaviour
             else chunk.Rebuild();
         }
         dirtyChunks.Clear();
+        boundsDirty = true;
     }
 
     internal static Vector3Int ChunkOrigin(Vector3Int p) => new(

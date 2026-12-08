@@ -567,7 +567,8 @@ public sealed class StructureTests
         ship.RebuildMeshes();
         Assert.That(prefabs.TryGetPrefab("PilotRig", out var equipment), Is.True);
         Assert.That(equipment.SizeInVoxels, Is.EqualTo(new Vector3Int(2, 3, 3)));
-        Assert.That(equipment.Prefab.GetComponent<MeshFilter>().sharedMesh.bounds.size.y, Is.EqualTo(1.5f).Within(.0001f));
+        var rigMeshes = equipment.Prefab.GetComponentsInChildren<MeshFilter>();
+        Assert.That(rigMeshes, Has.Length.EqualTo(6));
         Assert.That(ship.TryPlacePrefab(Hit(ship, Vector3Int.zero, Vector3Int.left), "PilotRig"), Is.False);
         var aim = new Vector3(3.25f, 0, 2.25f);
         var hit = Hit(ship, aim, Vector3Int.up);
@@ -581,7 +582,11 @@ public sealed class StructureTests
             .Invoke(system, new object[] { hit, equipment, 1 });
         GameObject preview = GameObject.Find("Frame placement preview");
         Assert.That(preview, Is.Not.Null);
-        Assert.That(preview.GetComponent<MeshFilter>().sharedMesh, Is.SameAs(equipment.Prefab.GetComponent<MeshFilter>().sharedMesh));
+        Mesh previewMesh = preview.GetComponent<MeshFilter>().sharedMesh;
+        Assert.That(previewMesh.GetIndexCount(0), Is.EqualTo(rigMeshes.Sum(part => (int)part.sharedMesh.GetIndexCount(0))));
+        Assert.That(previewMesh.bounds.size.x, Is.EqualTo(1f).Within(.001f));
+        Assert.That(previewMesh.bounds.min.y, Is.EqualTo(0f).Within(.001f));
+        Assert.That(previewMesh.bounds.max.y, Is.InRange(1.3f, 1.5f));
         var position = preview.transform.position;
         var rotation = preview.transform.rotation;
         Assert.That(ship.TryPlacePrefab(hit, "PilotRig", 1), Is.True);
@@ -589,6 +594,14 @@ public sealed class StructureTests
         Assert.That(rig.transform.position, Is.EqualTo(position));
         Assert.That(Quaternion.Angle(rig.transform.rotation, rotation), Is.LessThan(.01f));
         Assert.That(Quaternion.Angle(rig.transform.localRotation, Quaternion.Euler(0, 90, 0)), Is.LessThan(.01f));
+        Transform backrest = rig.transform.Find("Backrest");
+        Transform cage = rig.transform.Find("Backrest/Cage");
+        Assert.That(cage, Is.Not.Null);
+        Vector3 cagePosition = cage.position;
+        Quaternion backrestPose = backrest.localRotation;
+        backrest.localRotation *= Quaternion.Euler(15, 0, 0);
+        Assert.That(Vector3.Distance(cage.position, cagePosition), Is.GreaterThan(.1f));
+        backrest.localRotation = backrestPose;
         Assert.That(rig.GetComponent<SpecialPrefabInteractable>(), Is.Null);
         Assert.That(ship.TryPlacePrefab(hit, "PilotRig", 1), Is.False);
 
